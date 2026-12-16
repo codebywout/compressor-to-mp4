@@ -36,7 +36,7 @@ jobs:
         continue-on-error: true
         run: |
           npm run build
-          node --test dist/test
+          node --test "dist/test/**/*.test.js"
 
       - name: Sync GitHub repository metadata
         env:
