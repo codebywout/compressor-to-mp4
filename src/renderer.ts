@@ -72,6 +72,10 @@ let selectedId: string | null = null;
 let currentPage: PageId = "converter";
 let appInfo: { name: string; version: string; packaged: boolean; userData: string; appDirectory: string; electron: string } | null = null;
 let latestUpdate: UpdateState | null = null;
+let lastUpdateCheck: Date | null = null;
+let manualUpdateCheck = false;
+let dismissedUpdateKey: string | null = null;
+let addingFiles = false;
 
 function getApi(): Window["videoCompressor"] {
   if (!window.videoCompressor) throw new Error("De preload-API is niet geladen. Start de applicatie opnieuw.");
@@ -116,9 +120,22 @@ function toast(message: string, tone: ToastTone = "info"): void {
   element.className = `toast ${tone}`;
   element.setAttribute("role", "status");
   element.textContent = message;
+  element.title = "Klik om te sluiten";
+  element.onclick = () => element.remove();
   host.append(element);
   while (host.children.length > 4) host.firstElementChild?.remove();
-  window.setTimeout(() => element.remove(), 4600);
+  window.setTimeout(() => element.remove(), tone === "error" ? 9000 : 4600);
+}
+
+/** Windows notification, only when the user is looking elsewhere. */
+function notify(title: string, body: string): void {
+  if (document.hasFocus() || typeof Notification === "undefined") return;
+  try {
+    const notification = new Notification(title, { body, silent: false });
+    notification.onclick = () => window.focus();
+  } catch {
+    // Notifications are optional.
+  }
 }
 
 function currentMode(): CompressionSettings["mode"] {
@@ -211,13 +228,29 @@ function savingLabel(result: CompressionResult): { text: string; tone: "ok" | "w
 function noteFor(item: BatchItem, settings: CompressionSettings): { text: string; tone: string } {
   if (item.error && item.status !== "cancelled") return { text: item.error, tone: "error" };
   const message = item.progress.message ?? "";
+  if (item.status === "running") {
+    const speed = item.progress.speed && item.progress.speed !== "N/A" ? item.progress.speed.replace(/\s+/g, "") : "";
+    // Most useful first: the name column truncates long text.
+    const parts = [formatEta(item.progress.etaSeconds), speed ? `snelheid ${speed}` : "", message];
+    return { text: parts.filter(Boolean).join(" · "), tone: "" };
+  }
+  if (item.status === "completed" && item.result) {
+    const seconds = item.result.performance?.totalMs ? item.result.performance.totalMs / 1000 : 0;
+    const where = fileName(item.result.outputPath);
+    return { text: seconds ? `${where} · klaar in ${formatDuration(seconds)}` : where, tone: "" };
+  }
   if (message && message !== STATUS_LABEL[item.status] && message !== "Wachtend") {
     return { text: message, tone: item.status === "failed" ? "error" : "" };
   }
   if (item.status === "queued" && settings.mode === "compress" && item.metadata.size > 0 && settings.targetMb * 1_000_000 >= item.metadata.size) {
-    return { text: "Doel is niet kleiner dan het origineel.", tone: "warn" };
+    return { text: "Al kleiner dan de limiet: wordt alleen naar MP4 gekopieerd.", tone: "warn" };
   }
-  return { text: "", tone: "" };
+  const facts = [
+    item.metadata.width ? `${item.metadata.width}×${item.metadata.height}` : "",
+    item.metadata.duration ? formatDuration(item.metadata.duration) : "",
+    item.metadata.size ? formatBytes(item.metadata.size) : ""
+  ].filter(Boolean);
+  return { text: facts.join(" · "), tone: "" };
 }
 
 function showAction(row: HTMLElement, action: string, visible: boolean): void {
@@ -239,8 +272,6 @@ function patchRow(row: HTMLElement, item: BatchItem): void {
   name.textContent = fileName(item.inputPath);
   name.title = item.inputPath;
 
-  row.querySelector(".col-res")!.textContent = item.metadata.width ? `${item.metadata.width}×${item.metadata.height}` : "—";
-  row.querySelector(".col-size")!.textContent = formatBytes(item.metadata.size);
 
   const targetCell = row.querySelector<HTMLElement>(".col-target")!;
   targetCell.classList.toggle("hidden", settings.mode !== "compress");
@@ -258,16 +289,18 @@ function patchRow(row: HTMLElement, item: BatchItem): void {
   const fill = row.querySelector<HTMLElement>(".progress-fill")!;
   fill.style.width = `${percent}%`;
   fill.className = `progress-fill ${item.status}`;
-  row.querySelector(".progress-percent")!.textContent = item.status === "running" || item.status === "completed" ? `${Math.round(percent)}%` : "—";
+  row.querySelector(".progress-percent")!.textContent = item.status === "running" ? `${Math.round(percent)}%` : "";
+  row.querySelector(".progress.mini")?.classList.toggle("hidden", item.status === "queued" || (item.status !== "running" && item.status !== "completed" && percent === 0));
 
-  row.querySelector(".col-result")!.textContent = item.result ? formatBytes(item.result.outputBytes) : "—";
+  row.querySelector(".result-size")!.textContent = item.result ? formatBytes(item.result.outputBytes) : "—";
+  row.querySelector(".col-result")!.setAttribute("title", item.result ? `Origineel ${formatBytes(item.result.originalBytes)}` : "");
   const saving = row.querySelector<HTMLElement>(".col-saving")!;
   if (item.result) {
     const label = savingLabel(item.result);
     saving.textContent = label.text;
     saving.className = `col-saving ${label.tone}`;
   } else {
-    saving.textContent = "—";
+    saving.textContent = "";
     saving.className = "col-saving";
   }
 
@@ -277,7 +310,7 @@ function patchRow(row: HTMLElement, item: BatchItem): void {
   noteElement.className = `file-note muted ${note.tone}`.trim();
 
   showAction(row, "cancel", batchRunning && (item.status === "queued" || item.status === "running"));
-  showAction(row, "retry", item.status === "failed" || item.status === "cancelled" || item.status === "completed");
+  showAction(row, "retry", item.status === "failed" || item.status === "cancelled");
   showAction(row, "open", Boolean(item.result));
   showAction(row, "reveal", Boolean(item.result));
   showAction(row, "save", Boolean(item.result));
@@ -312,7 +345,7 @@ function renderQueue(): void {
   $("filter-empty").classList.toggle("hidden", items.size === 0 || visible);
   $("drop-zone").classList.toggle("compact", items.size > 0);
   const bytes = [...items.values()].reduce((total, item) => total + (item.metadata.size || 0), 0);
-  $("file-count").textContent = `${items.size} bestand${items.size === 1 ? "" : "en"}${bytes ? ` · ${formatBytes(bytes)}` : ""}`;
+  $("file-count").textContent = bytes ? `${formatBytes(bytes)} in totaal` : "";
   renderSummary();
   renderDetails();
 }
@@ -320,10 +353,15 @@ function renderQueue(): void {
 function renderSummary(): void {
   const summary = localSummary();
   const saved = [...items.values()].reduce((total, item) => item.result ? total + item.result.originalBytes - item.result.outputBytes : total, 0);
-  const parts = [`${summary.queued} wachtend`, `${summary.running} bezig`, `${summary.completed} voltooid`, `${summary.failed} mislukt`, `${summary.cancelled} geannuleerd`];
+  const counts: Array<[number, string]> = [
+    [summary.running, "bezig"], [summary.queued, "wachtend"], [summary.completed, "klaar"],
+    [summary.failed, "mislukt"], [summary.cancelled, "geannuleerd"]
+  ];
+  const parts = counts.filter(([count]) => count > 0).map(([count, label]) => `${count} ${label}`);
   if (saved > 0) parts.push(`${formatBytes(saved)} bespaard`);
   else if (saved < 0) parts.push(`${formatBytes(-saved)} groter`);
-  const text = items.size ? parts.join(" · ") : "Voeg bestanden toe om te beginnen.";
+  const percentText = batchRunning ? `${batchPercent()}% · ` : "";
+  const text = items.size ? `${percentText}${parts.join(" · ")}` : "Voeg video’s toe om te beginnen.";
   const key = `${text}:${items.size}`;
   if (key !== summaryKey) {
     summaryKey = key;
@@ -348,12 +386,13 @@ function renderSummary(): void {
 
 function syncActions(summary = localSummary()): void {
   const start = $<HTMLButtonElement>("compress-button");
-  start.textContent = batchRunning ? "Bezig…" : "Start";
+  start.textContent = batchRunning ? "Bezig…" : summary.queued > 1 ? `Start (${summary.queued})` : "Start";
   let reason = "";
-  if (ffmpegState === "checking") reason = "Even geduld…";
+  if (addingFiles) reason = "Bestanden worden geanalyseerd…";
+  else if (ffmpegState === "checking") reason = "Even geduld…";
   else if (!ffmpegReady) reason = "Open Instellingen om het video-hulpmiddel te installeren.";
   else if (!summary.queued) reason = items.size ? "Geen wachtende bestanden." : "";
-  start.disabled = batchRunning || !ffmpegReady || summary.queued === 0;
+  start.disabled = batchRunning || addingFiles || !ffmpegReady || summary.queued === 0;
   const hint = $("start-hint");
   if (batchRunning) {
     hint.textContent = `${summary.running} bezig${summary.queued ? ` · ${summary.queued} in wachtrij` : ""}`;
@@ -369,6 +408,8 @@ function syncActions(summary = localSummary()): void {
   $<HTMLButtonElement>("clear-button").disabled = batchRunning || ![...items.values()].some((item) => item.status !== "running");
   $<HTMLButtonElement>("clear-completed").disabled = summary.completed === 0;
   $<HTMLButtonElement>("retry-failed").disabled = summary.failed + summary.cancelled === 0;
+  const overrides = [...items.values()].some((item) => item.status === "queued" && item.targetOverridden);
+  $("reset-targets").classList.toggle("hidden", !overrides || currentMode() !== "compress");
   $<HTMLButtonElement>("reset-targets").disabled = batchRunning;
 }
 
@@ -380,6 +421,7 @@ function updateModeUi(): void {
   $("codec-field").classList.toggle("hidden", converting);
   $("convert-note").classList.add("hidden");
   $("advanced-toggle").classList.toggle("hidden", converting);
+  $("file-list").closest("table")?.classList.toggle("convert-mode", converting);
   syncActions();
   renderQueue();
 }
@@ -581,19 +623,39 @@ function renderHistory(): void {
   const list = $("history-list");
   list.replaceChildren();
   $("history-empty").classList.toggle("hidden", historyEntries.length > 0);
+  $("history-table").classList.toggle("hidden", historyEntries.length === 0);
+  $<HTMLButtonElement>("history-clear").disabled = historyEntries.length === 0;
   for (const entry of historyEntries) {
     const tr = document.createElement("tr");
-    const saving = entry.outputBytes != null && entry.originalBytes > 0
-      ? `${Math.abs((1 - entry.outputBytes / entry.originalBytes) * 100).toFixed(1)}%`
-      : "—";
-    tr.innerHTML = `
-      <td title="${entry.inputPath}"><strong>${fileName(entry.inputPath)}</strong></td>
-      <td>${new Date(entry.finishedAt).toLocaleString("nl-BE")}</td>
-      <td>${formatBytes(entry.originalBytes)}</td>
-      <td>${entry.outputBytes != null ? formatBytes(entry.outputBytes) : "—"}</td>
-      <td>${saving}</td>
-      <td><span class="status-chip ${entry.status}">${STATUS_LABEL[entry.status]}</span></td>
-      <td class="col-actions"></td>`;
+    const ratio = entry.outputBytes != null && entry.originalBytes > 0 ? 1 - entry.outputBytes / entry.originalBytes : null;
+    const saving = ratio == null ? "—" : `${Math.abs(ratio * 100).toFixed(1)}% ${ratio >= 0 ? "kleiner" : "groter"}`;
+    const cell = (text: string, title?: string): HTMLTableCellElement => {
+      const td = document.createElement("td");
+      td.textContent = text;
+      if (title) td.title = title;
+      return td;
+    };
+    const nameCell = document.createElement("td");
+    nameCell.title = entry.inputPath;
+    const strong = document.createElement("strong");
+    strong.textContent = fileName(entry.inputPath);
+    nameCell.append(strong);
+    const statusCell = document.createElement("td");
+    const chip = document.createElement("span");
+    chip.className = `status-chip ${entry.status}`;
+    chip.textContent = STATUS_LABEL[entry.status];
+    statusCell.append(chip);
+    const actionCell = document.createElement("td");
+    actionCell.className = "col-actions";
+    tr.append(
+      nameCell,
+      cell(new Date(entry.finishedAt).toLocaleString("nl-BE", { dateStyle: "short", timeStyle: "short" })),
+      cell(formatBytes(entry.originalBytes)),
+      cell(entry.outputBytes != null ? formatBytes(entry.outputBytes) : "—"),
+      cell(saving),
+      statusCell,
+      actionCell
+    );
     const actions = tr.querySelector(".col-actions")!;
     if (entry.outputPath) {
       const openBtn = document.createElement("button");
@@ -608,7 +670,8 @@ function renderHistory(): void {
       revealBtn.onclick = () => { void getApi().showInFolder(entry.outputPath!); };
       actions.append(openBtn, revealBtn);
     } else {
-      actions.textContent = entry.error ? entry.error.slice(0, 48) : "—";
+      actions.textContent = entry.error ? (entry.error.length > 48 ? `${entry.error.slice(0, 47)}…` : entry.error) : "—";
+      if (entry.error) (actions as HTMLElement).title = entry.error;
     }
     list.append(tr);
   }
@@ -626,21 +689,31 @@ function renderDetails(): void {
   }
   empty.classList.add("hidden");
   body.classList.remove("hidden");
-  const settings = effectiveSettings(item);
   const rows: Array<[string, string]> = [
     ["Bestand", fileName(item.inputPath)],
     ["Grootte", formatBytes(item.metadata.size)],
     ["Duur", formatDuration(item.metadata.duration)],
     ["Beeld", item.metadata.width ? `${item.metadata.width}×${item.metadata.height}` : "—"],
-    ["Modus", settings.mode === "compress" ? "Comprimeren" : "Converteren"],
-    ["Doel", settings.mode === "compress" ? `${settings.targetMb} MB` : "—"],
-    ["Status", STATUS_LABEL[item.status]]
   ];
+  if (item.metadata.videoCodec && item.metadata.videoCodec !== "onbekend") {
+    rows.splice(4, 0, ["Codec", `${item.metadata.videoCodec}${item.metadata.audioCodec ? ` / ${item.metadata.audioCodec}` : " / geen geluid"}`]);
+  }
+  if (item.metadata.frameRate > 0) rows.splice(4, 0, ["Beelden/sec", String(Math.round(item.metadata.frameRate * 100) / 100)]);
+  if (item.status === "running") {
+    rows.push(["Voortgang", `${Math.round(item.progress.percent)}%${item.progress.etaSeconds != null ? ` · ${formatEta(item.progress.etaSeconds)}` : ""}`]);
+    if (item.progress.encoderLabel) rows.push(["Encoder", item.progress.encoderLabel]);
+  }
   if (item.result) {
     rows.push(
       ["Resultaat", formatBytes(item.result.outputBytes)],
-      ["Besparing", savingLabel(item.result).text]
+      ["Besparing", savingLabel(item.result).text],
+      ["Opgeslagen als", item.result.outputPath]
     );
+    const performance = item.result.performance;
+    if (performance) {
+      rows.push(["Encoder", `${performance.encoderLabel}${performance.fellBackToCpu ? " (terugval)" : ""}`]);
+      rows.push(["Verwerkingstijd", formatDuration(performance.totalMs / 1000)]);
+    }
   }
   if (item.error) rows.push(["Fout", item.error]);
   body.replaceChildren(...rows.flatMap(([dt, dd]) => {
@@ -678,12 +751,27 @@ function navigate(page: PageId): void {
   if (page === "history") renderHistory();
 }
 
+function hardwareSummary(): string {
+  const hw = ffmpegStatusCache?.hardware;
+  if (!ffmpegStatusCache?.available || !hw) return "—";
+  const gpu: string[] = [];
+  if (hw.nvidia.h264 || hw.nvidia.h265) gpu.push("NVIDIA");
+  if (hw.amd.h264 || hw.amd.h265) gpu.push("AMD");
+  if (hw.intel.h264 || hw.intel.h265) gpu.push("Intel");
+  return gpu.length ? gpu.join(", ") : "Alleen processor";
+}
+
 function renderAbout(): void {
   const list = $("about-list");
   const rows: Array<[string, string]> = [
     ["App", appInfo?.name ?? "Video Compressor"],
     ["Versie", appInfo?.version ?? "—"],
-    ["Video-hulpmiddel", ffmpegStatusCache?.available ? "Klaar" : (ffmpegStatusCache?.message ?? "—")]
+    ["Updates", latestUpdate?.message ?? "—"],
+    ["Video-hulpmiddel", ffmpegStatusCache?.available ? "Klaar" : (ffmpegStatusCache?.message ?? "—")],
+    ["FFmpeg-locatie", ffmpegStatusCache?.location ?? (ffmpegStatusCache?.available ? "Systeem" : "—")],
+    ["Versnelling", hardwareSummary()],
+    ["Electron", appInfo?.electron ?? "—"],
+    ["Sneltoetsen", "Ctrl+O bestanden · Ctrl+Enter start · Delete verwijderen · ↑/↓ kiezen"]
   ];
   list.replaceChildren(...rows.flatMap(([dt, dd]) => {
     const term = document.createElement("dt");
@@ -708,7 +796,18 @@ async function addFiles(paths: string[]): Promise<void> {
     return;
   }
   let failed = 0;
+  addingFiles = true;
+  const progress = $("add-progress");
+  const selectButton = $<HTMLButtonElement>("select-button");
+  selectButton.disabled = true;
+  syncActions();
+  let index = 0;
   for (const path of unique) {
+    index += 1;
+    if (unique.length > 1) {
+      progress.textContent = `Analyseren ${index} van ${unique.length}: ${fileName(path)}`;
+      progress.classList.remove("hidden");
+    }
     try {
       const metadata = await getApi().probe(path);
       const id = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -724,9 +823,14 @@ async function addFiles(paths: string[]): Promise<void> {
       if (!selectedId) selectedId = id;
     } catch (error) {
       failed += 1;
-      if (failed <= 3) toast(error instanceof Error ? error.message : "Bestand kon niet worden gelezen.", "error");
+      const reason = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : "Bestand kon niet worden gelezen.";
+      if (failed <= 3) toast(`${fileName(path)}: ${reason}`, "error");
     }
   }
+  addingFiles = false;
+  selectButton.disabled = false;
+  progress.classList.add("hidden");
+  if (failed > 3) toast(`${failed} bestanden konden niet worden gelezen.`, "error");
   const added = unique.length - failed;
   if (added > 0) toast(`${added} bestand${added === 1 ? "" : "en"} toegevoegd.`, "ok");
   renderQueue();
@@ -765,9 +869,19 @@ async function startBatch(): Promise<void> {
   } finally {
     batchRunning = false;
     renderQueue();
-    const summary = localSummary();
-    if (summary.failed) toast(`${summary.failed} bestand(en) mislukt.`, "error");
-    else if (summary.completed) toast(`${summary.completed} bestand(en) klaar.`, "ok");
+    const finished = queued.map((item) => items.get(item.id)).filter((item): item is BatchItem => Boolean(item));
+    const done = finished.filter((item) => item.status === "completed");
+    const failedCount = finished.filter((item) => item.status === "failed").length;
+    const saved = done.reduce((total, item) => total + (item.result ? item.result.originalBytes - item.result.outputBytes : 0), 0);
+    const plural = (count: number) => `${count} bestand${count === 1 ? "" : "en"}`;
+    const savedText = saved > 0 ? ` · ${formatBytes(saved)} bespaard` : "";
+    if (failedCount) toast(`${plural(done.length)} klaar, ${failedCount} mislukt. Bekijk de wachtrij voor details.`, "error");
+    else if (done.length) toast(`${plural(done.length)} klaar${savedText}.`, "ok");
+    if (done.length || failedCount) {
+      notify("Verwerking klaar", failedCount
+        ? `${plural(done.length)} klaar, ${failedCount} mislukt.`
+        : `${plural(done.length)} klaar${savedText}.`);
+    }
   }
 }
 
@@ -884,30 +998,118 @@ async function reprobeQueued(): Promise<void> {
   }
 }
 
+function formatSpeed(bytesPerSecond: number): string {
+  if (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return "";
+  return `${formatBytes(bytesPerSecond)}/s`;
+}
+
+function updateProgressText(state: UpdateState): string {
+  if (state.status !== "downloading") return "";
+  if (!state.total) return "Verbinden…";
+  const parts = [`${formatBytes(state.transferred)} van ${formatBytes(state.total)}`];
+  const speed = formatSpeed(state.bytesPerSecond);
+  if (speed) parts.push(speed);
+  if (state.bytesPerSecond > 0 && state.total > state.transferred) {
+    parts.push(formatEta((state.total - state.transferred) / state.bytesPerSecond));
+  }
+  return parts.filter(Boolean).join(" · ");
+}
+
+function updateKey(state: UpdateState): string {
+  return `${state.status}:${state.availableVersion ?? ""}`;
+}
+
+function updateTitle(state: UpdateState): string {
+  const version = state.availableVersion ? `versie ${state.availableVersion}` : "een nieuwe versie";
+  switch (state.status) {
+    case "available": return `Nieuwe ${version} beschikbaar`;
+    case "downloading": return `Update downloaden (${Math.round(state.percent)}%)`;
+    case "downloaded": return state.availableVersion ? `Versie ${state.availableVersion} is klaar` : "Update is klaar";
+    case "error": return "Update mislukt";
+    default: return "Updates";
+  }
+}
+
+function updateMessage(state: UpdateState): string {
+  if (state.status === "available") return `Je hebt versie ${state.currentVersion}.`;
+  if (state.status === "downloading") return "";
+  if (state.status === "downloaded") {
+    return state.installBlocked
+      ? "Herstarten kan na de verwerking, of gebeurt bij afsluiten."
+      : "Of sluit de app later: dan wordt ze vanzelf geïnstalleerd.";
+  }
+  return state.message;
+}
+
 function applyUpdateState(state: UpdateState): void {
+  const previous = latestUpdate;
   latestUpdate = state;
+  const retryable = state.status === "error" && Boolean(state.availableVersion);
+  const relevant = state.status === "available" || state.status === "downloading" || state.status === "downloaded" || retryable;
   const panel = $("update-panel");
-  const visible = state.status === "checking" || state.status === "available" || state.status === "downloading" || state.status === "downloaded" || state.status === "error";
-  panel.classList.toggle("hidden", !visible);
+  panel.classList.toggle("hidden", !relevant || dismissedUpdateKey === updateKey(state));
   panel.dataset.status = state.status;
-  $("update-status").textContent = state.message;
-  $("settings-update-status").textContent = state.message;
-  $("update-progress-wrap").classList.toggle("hidden", state.status !== "downloading");
-  $("update-progress").style.width = `${Math.max(0, Math.min(100, state.percent))}%`;
+  $("update-title").textContent = updateTitle(state);
+  $("update-status").textContent = updateMessage(state);
+
+  const percent = Math.max(0, Math.min(100, state.percent));
+  const downloading = state.status === "downloading";
+  for (const prefix of ["update", "settings-update"]) {
+    $(`${prefix}-progress-wrap`).classList.toggle("hidden", !downloading);
+    $(`${prefix}-progress`).style.width = `${percent}%`;
+    $(`${prefix}-progress-text`).textContent = updateProgressText(state);
+  }
+  $("update-progress").parentElement?.setAttribute("aria-valuenow", String(Math.round(percent)));
+
   $("update-download").classList.toggle("hidden", state.status !== "available");
+  $("update-retry").classList.toggle("hidden", !retryable);
   $("update-install").classList.toggle("hidden", state.status !== "downloaded");
-  $("update-later").classList.toggle("hidden", state.status !== "available" && state.status !== "downloaded");
-  $("settings-update-download").classList.toggle("hidden", state.status !== "available");
+  $<HTMLButtonElement>("update-install").disabled = state.installBlocked;
+  $("update-later").textContent = downloading ? "Verbergen" : "Later";
+
+  $("settings-update-status").textContent = state.status === "downloaded" || state.status === "available"
+    ? `${updateTitle(state)}. ${updateMessage(state)}`
+    : state.message;
+  const checked = lastUpdateCheck ? ` · laatst gecontroleerd om ${lastUpdateCheck.toLocaleTimeString("nl-BE", { hour: "2-digit", minute: "2-digit" })}` : "";
+  $("settings-update-meta").textContent = `Huidige versie ${state.currentVersion}${checked}`;
+  $("settings-update-download").classList.toggle("hidden", state.status !== "available" && !retryable);
+  $("settings-update-download").textContent = retryable ? "Opnieuw proberen" : "Downloaden";
   $("settings-update-install").classList.toggle("hidden", state.status !== "downloaded");
+  $<HTMLButtonElement>("settings-update-install").disabled = state.installBlocked;
+  const checking = state.status === "checking";
+  for (const id of ["settings-update-check", "check-updates"]) {
+    $<HTMLButtonElement>(id).disabled = checking || downloading || state.status === "disabled";
+  }
+  $("settings-update-check").textContent = checking ? "Zoeken…" : "Nu controleren";
+
   const versionButton = $<HTMLButtonElement>("check-updates");
-  versionButton.classList.toggle("has-update", state.status === "available" || state.status === "downloaded");
-  versionButton.textContent = state.availableVersion && (state.status === "available" || state.status === "downloading" || state.status === "downloaded")
-    ? `Update ${state.availableVersion}`
-    : "Updates";
-  const notes = $("update-notes");
-  const noteText = state.releaseNotes?.trim() ?? "";
-  notes.textContent = noteText;
-  notes.classList.toggle("hidden", !noteText || (state.status !== "available" && state.status !== "downloaded"));
+  const hasUpdate = state.status === "available" || state.status === "downloaded" || downloading;
+  versionButton.classList.toggle("has-update", hasUpdate);
+  versionButton.disabled = checking || state.status === "disabled";
+  versionButton.title = state.status === "disabled" ? state.message : hasUpdate ? "Update bekijken" : "Zoeken naar updates";
+  $("check-updates-label").textContent = checking
+    ? "Zoeken…"
+    : downloading
+      ? `Update ${Math.round(percent)}%`
+      : state.status === "downloaded"
+        ? "Herstart voor update"
+        : state.availableVersion && state.status === "available"
+          ? `Update ${state.availableVersion}`
+          : "Updates";
+
+  const notes = state.releaseNotes?.trim() ?? "";
+  $("update-notes").textContent = notes;
+  $("update-notes-wrap").classList.toggle("hidden", !notes || downloading);
+
+  if (state.status !== "checking" && previous?.status === "checking") lastUpdateCheck = new Date();
+  if (state.status === "downloaded" && previous?.status !== "downloaded" && previous) {
+    notify("Update klaar", `Versie ${state.availableVersion} is klaar om te installeren.`);
+  }
+  if (manualUpdateCheck && state.status !== "checking" && previous?.status === "checking") {
+    manualUpdateCheck = false;
+    if (state.status === "not-available") toast(state.message, "ok");
+    else if (state.status === "error") toast(state.message, "error");
+  }
   if (appInfo) $("sidebar-version").textContent = `v${appInfo.version}`;
   if (currentPage === "about") renderAbout();
 }
@@ -988,12 +1190,13 @@ $("file-list").onclick = (event) => {
   event.stopPropagation();
   if (action === "cancel") getApi().cancelItem(item.id);
   else if (action === "retry") {
+    const form = readSettings();
     items.set(item.id, {
       ...item,
       status: "queued",
       error: undefined,
       result: undefined,
-      settings: readSettings(),
+      settings: item.targetOverridden ? { ...form, targetMb: item.settings.targetMb } : form,
       progress: { status: "analyzing", percent: 0, speed: "", etaSeconds: null, bitrate: "", message: "Wachtend" }
     });
     renderQueue();
@@ -1016,17 +1219,27 @@ $("file-list").oninput = (event) => {
   const item = row?.dataset.id ? items.get(row.dataset.id) : null;
   if (!item || item.status !== "queued" || batchRunning) return;
   const value = Number(input.value);
-  if (!Number.isFinite(value) || value <= 0) {
-    toast("Doelgrootte moet groter zijn dan 0 MB.", "error");
-    return;
-  }
+  // Ignore half-typed values (empty field while retyping); "change" handles the final value.
+  if (!input.value.trim() || !Number.isFinite(value) || value <= 0) return;
   items.set(item.id, {
     ...item,
     targetOverridden: true,
     settings: { ...effectiveSettings(item), targetMb: value }
   });
   renderDetails();
+  syncActions();
 };
+
+$("file-list").addEventListener("change", (event) => {
+  const input = event.target as HTMLInputElement;
+  if (!(input instanceof HTMLInputElement) || !input.classList.contains("item-target")) return;
+  const value = Number(input.value);
+  if (input.value.trim() && Number.isFinite(value) && value > 0) return;
+  const row = input.closest<HTMLElement>("tr[data-id]");
+  const item = row?.dataset.id ? items.get(row.dataset.id) : null;
+  if (item) input.value = String(effectiveSettings(item).targetMb);
+  toast("Doelgrootte moet groter zijn dan 0 MB.", "error");
+});
 
 $("select-button").onclick = () => { void getApi().selectFiles().then(addFiles); };
 $("compress-button").onclick = () => { void startBatch().catch((error: Error) => toast(error.message, "error")); };
@@ -1083,17 +1296,60 @@ $("ffmpeg-install-button").onclick = () => {
   });
 };
 
-const runUpdateCheck = () => { void getApi().checkForUpdates().then(applyUpdateState).catch((error: Error) => toast(error.message, "error")); };
-const runUpdateDownload = () => { void getApi().downloadUpdate().then(applyUpdateState).catch((error: Error) => toast(error.message, "error")); };
-const runUpdateInstall = () => { void getApi().installUpdate(); };
-$("check-updates").onclick = runUpdateCheck;
-$("update-check").onclick = runUpdateCheck;
+const runUpdateCheck = () => {
+  if (latestUpdate?.status === "disabled") {
+    toast(latestUpdate.message);
+    return;
+  }
+  manualUpdateCheck = true;
+  dismissedUpdateKey = null;
+  void getApi().checkForUpdates().then((state) => {
+    applyUpdateState(state);
+    // Already-known states (e.g. available) do not pass through "checking".
+    if (manualUpdateCheck && state.status !== "checking") {
+      manualUpdateCheck = false;
+      if (state.status === "not-available") toast(state.message, "ok");
+    }
+  }).catch((error: Error) => toast(error.message, "error"));
+};
+const runUpdateDownload = () => {
+  dismissedUpdateKey = null;
+  void getApi().downloadUpdate().then(applyUpdateState).catch((error: Error) => toast(error.message, "error"));
+};
+const runUpdateInstall = () => {
+  void getApi().installUpdate().then((started) => {
+    if (started) {
+      $("update-status").textContent = "De app wordt herstart om de update te installeren…";
+      toast("Herstarten om de update te installeren…");
+    } else if (batchRunning || latestUpdate?.installBlocked) {
+      toast("Wacht tot de verwerking klaar is, of stop ze eerst.", "error");
+    }
+  });
+};
+$("check-updates").onclick = () => {
+  const state = latestUpdate;
+  if (state && (state.status === "available" || state.status === "downloading" || state.status === "downloaded")) {
+    dismissedUpdateKey = null;
+    if (state.status === "downloaded" && !state.installBlocked) {
+      runUpdateInstall();
+      return;
+    }
+    navigate("converter");
+    applyUpdateState(state);
+    return;
+  }
+  runUpdateCheck();
+};
 $("settings-update-check").onclick = runUpdateCheck;
 $("update-download").onclick = runUpdateDownload;
+$("update-retry").onclick = runUpdateDownload;
 $("settings-update-download").onclick = runUpdateDownload;
 $("update-install").onclick = runUpdateInstall;
 $("settings-update-install").onclick = runUpdateInstall;
-$("update-later").onclick = () => $("update-panel").classList.add("hidden");
+$("update-later").onclick = () => {
+  if (latestUpdate) dismissedUpdateKey = updateKey(latestUpdate);
+  $("update-panel").classList.add("hidden");
+};
 $("history-clear").onclick = () => {
   historyEntries.length = 0;
   saveHistory();
@@ -1111,6 +1367,46 @@ $("about-copy").onclick = async () => {
     toast("Kopiëren mislukt.", "error");
   }
 };
+
+document.addEventListener("keydown", (event) => {
+  const target = event.target as HTMLElement | null;
+  const typing = Boolean(target?.closest("input, select, textarea"));
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "o") {
+    event.preventDefault();
+    if (!addingFiles) $("select-button").click();
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && currentPage === "converter") {
+    event.preventDefault();
+    const start = $<HTMLButtonElement>("compress-button");
+    if (!start.disabled) start.click();
+    return;
+  }
+  if (typing || currentPage !== "converter") return;
+  if (event.key === "Delete" && selectedId) {
+    const item = items.get(selectedId);
+    if (item && item.status !== "running") {
+      event.preventDefault();
+      const ids = [...items.keys()];
+      const position = ids.indexOf(item.id);
+      items.delete(item.id);
+      dismissed.add(item.id);
+      selectedId = ids[position + 1] ?? ids[position - 1] ?? null;
+      renderQueue();
+    }
+  } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && items.size) {
+    event.preventDefault();
+    const ids = [...items.values()].filter(matchesFilter).map((item) => item.id);
+    const position = selectedId ? ids.indexOf(selectedId) : -1;
+    const next = ids[Math.max(0, Math.min(ids.length - 1, position + (event.key === "ArrowDown" ? 1 : -1)))];
+    if (next) {
+      selectItem(next);
+      document.querySelector<HTMLElement>(`tr[data-id="${CSS.escape(next)}"]`)?.focus();
+    }
+  } else if (event.key === "Escape" && selectedId) {
+    selectItem(null);
+  }
+});
 
 let dragDepth = 0;
 const dropZone = $("drop-zone");

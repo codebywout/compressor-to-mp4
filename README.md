@@ -36,10 +36,11 @@ Repo: [codebywout/compressor-to-mp4](https://github.com/codebywout/compressor-to
 
 ### Zo werkt het voor gebruikers
 
-1. Bij het starten (en elke 6 uur) controleert de app GitHub Releases.
-2. Is er een nieuwere versie, dan verschijnt een dialoog: **Later** of **Nu updaten**.
-3. Na download vraagt de app om te herstarten en installeert de update.
-4. Er is geen nieuwe installer nodig voor bestaande gebruikers.
+1. Bij het starten (en elke 6 uur) controleert de app GitHub Releases. Handmatig kan via de knop **Updates** rechtsboven of **Instellingen → Updates**.
+2. Is er een nieuwere versie, dan verschijnt bovenaan een balk met **Downloaden** en **Wat is er nieuw?**. Er springt geen venster op dat je werk onderbreekt.
+3. Tijdens het downloaden zie je MB, snelheid en resterende tijd, ook in de Windows-taakbalk. Mislukt de download, dan kun je opnieuw proberen.
+4. Daarna kies je **Nu herstarten**, of je sluit de app gewoon: de update wordt dan bij het afsluiten geïnstalleerd. Zolang er video's worden verwerkt, kan niet herstart worden.
+5. Er is geen nieuwe installer nodig voor bestaande gebruikers.
 
 Updates werken alleen in de **geïnstalleerde** app, niet via `npm start`.
 

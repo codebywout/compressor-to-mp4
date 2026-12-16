@@ -1,5 +1,6 @@
-import { BrowserWindow, app, dialog } from "electron";
-import { autoUpdater, type ProgressInfo, type UpdateInfo } from "electron-updater";
+import { BrowserWindow, app } from "electron";
+import { autoUpdater, type ProgressInfo } from "electron-updater";
+import { releaseNotesToText } from "./release-notes";
 
 export type UpdateStatus =
   | "disabled"
@@ -21,22 +22,28 @@ export interface UpdateState {
   total: number;
   message: string;
   releaseNotes: string | null;
+  /** True while a running batch blocks restarting to install. */
+  installBlocked: boolean;
 }
 
 type UpdateListener = (state: UpdateState) => void;
 
-function notesToText(notes: UpdateInfo["releaseNotes"]): string | null {
-  if (!notes) return null;
-  if (typeof notes === "string") return notes.trim() || null;
-  return notes.map((entry) => entry.note).filter(Boolean).join("\n").trim() || null;
-}
-
 function friendlyUpdateError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error ?? "");
   if (/Cannot find latest\.yml|latest\.yml.*404|HttpError:\s*404/i.test(message)) {
-    return "Updatecontrole mislukt: de nieuwste GitHub Release mist installer-bestanden (latest.yml). Publiceer opnieuw via de release-workflow.";
+    return "De nieuwste versie staat nog niet volledig online. Probeer het later opnieuw.";
   }
-  if (!message) return "Updatecontrole mislukt.";
+  if (/ERR_INTERNET_DISCONNECTED|ENOTFOUND|EAI_AGAIN|ERR_NAME_NOT_RESOLVED|ERR_NETWORK_CHANGED/i.test(message)) {
+    return "Geen internetverbinding. Probeer het opnieuw wanneer je online bent.";
+  }
+  if (/ETIMEDOUT|ECONNRESET|ESOCKETTIMEDOUT|ERR_CONNECTION|ERR_TIMED_OUT|socket hang up/i.test(message)) {
+    return "De verbinding met GitHub viel weg. Probeer het opnieuw.";
+  }
+  if (/sha512 checksum mismatch|checksum/i.test(message)) {
+    return "Het gedownloade bestand is beschadigd. Probeer de download opnieuw.";
+  }
+  if (/ENOSPC/i.test(message)) return "Niet genoeg schijfruimte voor de update.";
+  if (!message) return "Er ging iets mis bij het zoeken naar updates.";
   const short = message.split("\n")[0]?.trim() || message;
   return short.length > 220 ? `${short.slice(0, 217)}…` : short;
 }
@@ -44,11 +51,9 @@ function friendlyUpdateError(error: unknown): string {
 export class AppUpdater {
   private state: UpdateState;
   private listener: UpdateListener | null = null;
-  private window: BrowserWindow | null = null;
   private started = false;
-  private prompting = false;
-  private skippedVersion: string | null = null;
   private checkTimer: NodeJS.Timeout | null = null;
+  private isBusy: () => boolean = () => false;
 
   constructor() {
     this.state = {
@@ -60,25 +65,27 @@ export class AppUpdater {
       transferred: 0,
       total: 0,
       message: app.isPackaged ? "Nog niet gecontroleerd." : "Updates werken alleen in de geïnstalleerde app.",
-      releaseNotes: null
+      releaseNotes: null,
+      installBlocked: false
     };
 
     autoUpdater.autoDownload = false;
+    // A downloaded update is installed when the app is closed, even without "Restart now".
     autoUpdater.autoInstallOnAppQuit = true;
     autoUpdater.allowDowngrade = false;
     autoUpdater.allowPrerelease = false;
 
     autoUpdater.on("checking-for-update", () => {
-      this.patch({ status: "checking", message: "GitHub Releases controleren…", percent: 0 });
+      if (this.state.status === "downloading" || this.state.status === "downloaded") return;
+      this.patch({ status: "checking", message: "Zoeken naar updates…", percent: 0 });
     });
     autoUpdater.on("update-available", (info) => {
       this.patch({
         status: "available",
         availableVersion: info.version,
         message: `Versie ${info.version} is beschikbaar.`,
-        releaseNotes: notesToText(info.releaseNotes)
+        releaseNotes: releaseNotesToText(info.releaseNotes)
       });
-      void this.askToUpdate(info);
     });
     autoUpdater.on("update-not-available", () => {
       this.patch({
@@ -96,7 +103,7 @@ export class AppUpdater {
         bytesPerSecond: progress.bytesPerSecond,
         transferred: progress.transferred,
         total: progress.total,
-        message: `Update downloaden… ${Math.round(progress.percent)}%`
+        message: this.state.availableVersion ? `Versie ${this.state.availableVersion} wordt gedownload…` : "Update wordt gedownload…"
       });
     });
     autoUpdater.on("update-downloaded", (info) => {
@@ -104,22 +111,22 @@ export class AppUpdater {
         status: "downloaded",
         availableVersion: info.version,
         percent: 100,
-        message: `Versie ${info.version} is gedownload. Herstart om te installeren.`,
-        releaseNotes: notesToText(info.releaseNotes)
+        message: `Versie ${info.version} is klaar om te installeren.`,
+        releaseNotes: releaseNotesToText(info.releaseNotes) ?? this.state.releaseNotes
       });
-      void this.askToInstall(info.version);
     });
     autoUpdater.on("error", (error) => {
+      const wasDownloading = this.state.status === "downloading";
       this.patch({
         status: "error",
-        message: friendlyUpdateError(error),
+        message: wasDownloading ? `Download mislukt: ${friendlyUpdateError(error)}` : friendlyUpdateError(error),
         percent: 0
       });
     });
   }
 
   getState(): UpdateState {
-    return { ...this.state };
+    return { ...this.state, installBlocked: this.isBusy() };
   }
 
   onChange(listener: UpdateListener): void {
@@ -127,10 +134,19 @@ export class AppUpdater {
     listener(this.getState());
   }
 
+  /** Tell the updater when work is running, so a restart never kills an encode. */
+  setBusyCheck(isBusy: () => boolean): void {
+    this.isBusy = isBusy;
+  }
+
+  /** Re-broadcast state (e.g. when a batch starts or ends and installBlocked changes). */
+  refresh(): void {
+    this.listener?.(this.getState());
+  }
+
   start(window: BrowserWindow): void {
     if (this.started || !app.isPackaged) return;
     this.started = true;
-    this.window = window;
     const schedule = () => {
       setTimeout(() => { void this.check().catch(() => undefined); }, 3_000);
       this.checkTimer = setInterval(() => {
@@ -143,14 +159,13 @@ export class AppUpdater {
       schedule();
     }
     window.on("closed", () => {
-      this.window = null;
       if (this.checkTimer) clearInterval(this.checkTimer);
     });
   }
 
   async check(): Promise<UpdateState> {
     if (!app.isPackaged) return this.getState();
-    if (this.state.status === "downloading" || this.state.status === "downloaded" || this.prompting) {
+    if (this.state.status === "downloading" || this.state.status === "downloaded" || this.state.status === "checking") {
       return this.getState();
     }
     try {
@@ -166,80 +181,36 @@ export class AppUpdater {
 
   async download(): Promise<UpdateState> {
     if (!app.isPackaged) return this.getState();
-    if (this.state.status !== "available" && this.state.status !== "error") return this.getState();
-    this.skippedVersion = null;
-    this.patch({ status: "downloading", percent: 0, message: "Update downloaden…" });
+    const retryAfterError = this.state.status === "error" && Boolean(this.state.availableVersion);
+    if (this.state.status !== "available" && !retryAfterError) return this.getState();
+    this.patch({
+      status: "downloading",
+      percent: 0,
+      transferred: 0,
+      total: 0,
+      bytesPerSecond: 0,
+      message: `Versie ${this.state.availableVersion} wordt gedownload…`
+    });
     try {
       await autoUpdater.downloadUpdate();
     } catch (error) {
       this.patch({
         status: "error",
-        message: `Download mislukt: ${(error as Error).message}`
+        message: `Download mislukt: ${friendlyUpdateError(error)}`
       });
     }
     return this.getState();
   }
 
-  install(): void {
-    if (!app.isPackaged || this.state.status !== "downloaded") return;
-    autoUpdater.quitAndInstall(false, true);
-  }
-
-  private async askToUpdate(info: UpdateInfo): Promise<void> {
-    if (!this.window || this.window.isDestroyed() || this.prompting) return;
-    if (this.skippedVersion === info.version) return;
-    if (this.state.status === "downloading" || this.state.status === "downloaded") return;
-
-    this.prompting = true;
-    try {
-      const notes = notesToText(info.releaseNotes);
-      const result = await dialog.showMessageBox(this.window, {
-        type: "info",
-        title: "Update beschikbaar",
-        message: `Versie ${info.version} is beschikbaar`,
-        detail: [
-          `Je gebruikt nu versie ${app.getVersion()}.`,
-          "Wil je de update downloaden en installeren?",
-          notes ? `\nWat is nieuw:\n${notes.slice(0, 800)}` : ""
-        ].filter(Boolean).join("\n"),
-        buttons: ["Later", "Nu updaten"],
-        defaultId: 1,
-        cancelId: 0,
-        noLink: true
-      });
-      if (result.response === 1) {
-        await this.download();
-      } else {
-        this.skippedVersion = info.version;
-        this.patch({
-          status: "available",
-          availableVersion: info.version,
-          message: `Versie ${info.version} is beschikbaar. Klik op het versienummer om later te updaten.`
-        });
-      }
-    } finally {
-      this.prompting = false;
+  /** Returns false when the restart is refused (no update ready, or a batch is still running). */
+  install(): boolean {
+    if (!app.isPackaged || this.state.status !== "downloaded") return false;
+    if (this.isBusy()) {
+      this.refresh();
+      return false;
     }
-  }
-
-  private async askToInstall(version: string): Promise<void> {
-    if (!this.window || this.window.isDestroyed() || this.prompting) return;
-    this.prompting = true;
-    try {
-      const result = await dialog.showMessageBox(this.window, {
-        type: "info",
-        title: "Update klaar",
-        message: `Versie ${version} is gedownload`,
-        detail: "De app moet herstarten om de update te installeren. Doorgaan?",
-        buttons: ["Later", "Herstart en installeer"],
-        defaultId: 1,
-        cancelId: 0,
-        noLink: true
-      });
-      if (result.response === 1) this.install();
-    } finally {
-      this.prompting = false;
-    }
+    setImmediate(() => autoUpdater.quitAndInstall(false, true));
+    return true;
   }
 
   private patch(partial: Partial<UpdateState>): void {

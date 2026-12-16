@@ -51,30 +51,35 @@
           <p id="page-subtitle" class="hidden"></p>
         </div>
         <div class="topbar-actions">
-          <button type="button" id="check-updates" class="btn subtle" title="Updates">Updates</button>
+          <button type="button" id="check-updates" class="btn subtle" title="Zoeken naar updates"><span class="update-dot" aria-hidden="true"></span><span id="check-updates-label">Updates</span></button>
         </div>
       </header>
 
       <main class="content">
         <!-- CONVERTER -->
         <section id="page-converter" class="page active" data-page-panel="converter">
-          <div id="update-panel" class="banner hidden" data-status="idle">
-            <div class="banner-body">
-              <div>
-                <h2>Update</h2>
-                <p id="update-status">Nog niet gecontroleerd.</p>
-              </div>
-              <div class="btn-row">
-                <button id="update-check" class="btn secondary" type="button">Opnieuw controleren</button>
-                <button id="update-download" class="btn primary hidden" type="button">Nu updaten</button>
-                <button id="update-install" class="btn primary hidden" type="button">Herstart en installeer</button>
-                <button id="update-later" class="btn secondary hidden" type="button">Later</button>
-              </div>
+          <div id="update-panel" class="update-banner hidden" data-status="idle" role="region" aria-label="Update">
+            <div class="update-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3v9"/><path d="M6 8.5 10 12.5l4-4"/><path d="M4 15.5h12"/></svg>
             </div>
-            <div id="update-progress-wrap" class="hidden">
-              <div class="progress"><div id="update-progress"></div></div>
+            <div class="update-main">
+              <strong id="update-title">Update beschikbaar</strong>
+              <p id="update-status" aria-live="polite">Nog niet gecontroleerd.</p>
+              <div id="update-progress-wrap" class="update-progress hidden">
+                <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="Downloadvoortgang"><div id="update-progress"></div></div>
+                <span id="update-progress-text" class="muted"></span>
+              </div>
+              <details id="update-notes-wrap" class="update-notes hidden">
+                <summary>Wat is er nieuw?</summary>
+                <div id="update-notes"></div>
+              </details>
             </div>
-            <p id="update-notes" class="muted hidden"></p>
+            <div class="btn-row update-actions">
+              <button id="update-download" class="btn primary hidden" type="button">Downloaden</button>
+              <button id="update-retry" class="btn primary hidden" type="button">Opnieuw proberen</button>
+              <button id="update-install" class="btn primary hidden" type="button">Nu herstarten</button>
+              <button id="update-later" class="btn secondary" type="button">Later</button>
+            </div>
           </div>
 
           <div class="converter-layout">
@@ -88,9 +93,10 @@
                     <span class="drop-empty">Sleep video’s hierheen</span>
                     <span class="drop-more">Meer video’s toevoegen</span>
                   </h2>
-                  <p class="drop-empty muted">of kies bestanden op je computer</p>
+                  <p class="drop-empty muted">of kies bestanden</p>
+                  <p id="add-progress" class="muted hidden" aria-live="polite"></p>
                 </div>
-                <button id="select-button" class="btn primary" type="button">Bestanden selecteren</button>
+                <button id="select-button" class="btn primary" type="button" title="Ctrl+O">Bestanden selecteren</button>
               </div>
 
               <div id="files-section" class="queue-block hidden">
@@ -116,14 +122,10 @@
                     <thead>
                       <tr>
                         <th>Bestand</th>
-                        <th>Resolutie</th>
-                        <th>Origineel</th>
-                        <th>Doel</th>
+                        <th class="col-target-head">Max. MB</th>
                         <th>Status</th>
-                        <th>Voortgang</th>
-                        <th>Resultaat</th>
-                        <th>Besparing</th>
-                        <th></th>
+                        <th class="num">Resultaat</th>
+                        <th><span class="sr-only">Acties</span></th>
                       </tr>
                     </thead>
                     <tbody id="file-list"></tbody>
@@ -141,11 +143,11 @@
                 <div class="mode-grid" role="radiogroup" aria-label="Verwerkingsmodus">
                   <label class="mode-card">
                     <input type="radio" name="processing-mode" value="compress" checked>
-                    <span><strong>Comprimeren</strong><small>Kleiner maken</small></span>
+                    <span><strong>Comprimeren</strong></span>
                   </label>
                   <label class="mode-card">
                     <input type="radio" name="processing-mode" value="convert">
-                    <span><strong>Converteren</strong><small>Naar MP4</small></span>
+                    <span><strong>Naar MP4</strong></span>
                   </label>
                 </div>
 
@@ -213,12 +215,12 @@
                   </div>
                 </details>
 
-                <button id="reset-targets" class="btn secondary wide" type="button">Eigen groottes resetten</button>
+                <button id="reset-targets" class="btn secondary wide" type="button">Eigen groottes wissen</button>
               </section>
 
               <section class="panel detail-panel" id="detail-panel">
                 <div class="section-bar"><h2>Info</h2></div>
-                <p id="detail-empty" class="muted">Kies een bestand links.</p>
+                <p id="detail-empty" class="muted">Geen bestand gekozen.</p>
                 <dl id="detail-body" class="detail-list hidden"></dl>
               </section>
             </aside>
@@ -234,7 +236,7 @@
               </div>
               <button id="history-clear" class="btn secondary" type="button">Legen</button>
             </div>
-            <div class="table-wrap">
+            <div class="table-wrap" id="history-table">
               <table class="file-table" aria-label="Geschiedenis">
                 <thead>
                   <tr>
@@ -332,13 +334,18 @@
               </div>
             </section>
 
-            <section class="panel">
+            <section class="panel" id="settings-update-panel">
               <h2>Updates</h2>
               <p id="settings-update-status" class="status-line">Nog niet gecontroleerd.</p>
+              <p id="settings-update-meta" class="muted"></p>
+              <div id="settings-update-progress-wrap" class="update-progress hidden">
+                <div class="progress"><div id="settings-update-progress"></div></div>
+                <span id="settings-update-progress-text" class="muted"></span>
+              </div>
               <div class="btn-row">
-                <button id="settings-update-check" class="btn secondary" type="button">Controleren</button>
-                <button id="settings-update-download" class="btn primary hidden" type="button">Updaten</button>
-                <button id="settings-update-install" class="btn primary hidden" type="button">Herstarten</button>
+                <button id="settings-update-check" class="btn secondary" type="button">Nu controleren</button>
+                <button id="settings-update-download" class="btn primary hidden" type="button">Downloaden</button>
+                <button id="settings-update-install" class="btn primary hidden" type="button">Nu herstarten</button>
               </div>
             </section>
           </div>
@@ -379,16 +386,12 @@
   <template id="file-row-template">
     <tr class="file-row" tabindex="0">
       <td class="col-name"><span class="file-name"></span><span class="file-note muted"></span></td>
-      <td class="col-res"></td>
-      <td class="col-size"></td>
-      <td class="col-target"><input class="item-target" type="number" min="1" step="1" inputmode="numeric" title="Doelgrootte (MB)"><em class="override-tag hidden">eigen</em></td>
-      <td class="col-status"><span class="status-chip"></span></td>
-      <td class="col-progress">
+      <td class="col-target"><div class="target-wrap"><input class="item-target" type="number" min="1" step="1" inputmode="numeric" title="Maximale grootte voor dit bestand (MB)" aria-label="Maximale grootte (MB)"><em class="override-tag hidden" title="Afwijkend van de standaard">eigen</em></div></td>
+      <td class="col-status">
+        <div class="status-line-row"><span class="status-chip"></span><span class="progress-percent muted"></span></div>
         <div class="progress mini"><div class="progress-fill"></div></div>
-        <span class="progress-percent muted"></span>
       </td>
-      <td class="col-result"></td>
-      <td class="col-saving"></td>
+      <td class="col-result num"><span class="result-size"></span><span class="col-saving"></span></td>
       <td class="col-actions">
         <div class="row-actions">
           <button type="button" class="btn icon" data-action="cancel" title="Annuleren" aria-label="Annuleren"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="1.5" fill="currentColor"/></svg></button>

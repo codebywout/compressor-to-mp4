@@ -70,6 +70,11 @@ function ensureWindowsShortcuts(): void {
 
 let activeBatch: BatchManager | null = null;
 let mainWindow: BrowserWindow | null = null;
+/** Per-item progress of the running batch, for the Windows taskbar. */
+const batchProgress = new Map<string, number>();
+let quitConfirmed = false;
+
+const VIDEO_EXTENSIONS = ["ts", "m2ts", "mts", "mp4", "m4v", "mov", "mkv", "avi", "webm", "wmv", "flv", "mpg", "mpeg", "3gp", "vob"];
 
 function requirePath(value: unknown, name: string): string {
   if (typeof value !== "string" || !value.trim() || value.includes("\0") || !isAbsolute(value)) throw new Error(`${name} moet een absoluut bestandspad zijn.`);
@@ -136,6 +141,27 @@ app.whenReady().then(() => {
   window.on("closed", () => {
     if (mainWindow === window) mainWindow = null;
   });
+  window.on("focus", () => window.flashFrame(false));
+  // Closing mid-batch would silently throw away running encodes: ask first.
+  window.on("close", (event) => {
+    if (!activeBatch || quitConfirmed) return;
+    const choice = dialog.showMessageBoxSync(window, {
+      type: "warning",
+      title: "Video Compressor",
+      message: "Er worden nog video's verwerkt",
+      detail: "Als je nu afsluit, worden de lopende bestanden gestopt. Bestanden die al klaar zijn, blijven bewaard.",
+      buttons: ["Doorgaan met verwerken", "Stoppen en afsluiten"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true
+    });
+    if (choice === 0) {
+      event.preventDefault();
+      return;
+    }
+    quitConfirmed = true;
+    activeBatch?.cancelAll();
+  });
   setImmediate(() => {
     ensureWindowsShortcuts();
     const staleWork = cleanupStaleWorkDirs();
@@ -149,11 +175,27 @@ app.whenReady().then(() => {
   const sendBinaryStatus = () => {
     binaryStatus = provider.getStatus();
     window.webContents.send("binaries", binaryStatus);
-    if (!binaryStatus.available) window.webContents.send("binary-error", binaryStatus.message);
+    // "checking" is not an error: only report a real failure to find FFmpeg.
+    if (!binaryStatus.available && binaryStatus.state !== "checking") window.webContents.send("binary-error", binaryStatus.message);
+  };
+  let lastUpdateState = updater.getState();
+  const refreshTaskbar = () => {
+    if (window.isDestroyed()) return;
+    if (activeBatch && batchProgress.size) {
+      const total = [...batchProgress.values()].reduce((sum, value) => sum + value, 0);
+      window.setProgressBar(Math.max(0.01, total / (batchProgress.size * 100)));
+    } else if (lastUpdateState.status === "downloading") {
+      window.setProgressBar(Math.max(0.01, lastUpdateState.percent / 100));
+    } else {
+      window.setProgressBar(-1);
+    }
   };
   const sendUpdateState = () => {
-    if (!window.isDestroyed()) window.webContents.send("update-status", updater.getState());
+    lastUpdateState = updater.getState();
+    refreshTaskbar();
+    if (!window.isDestroyed()) window.webContents.send("update-status", lastUpdateState);
   };
+  updater.setBusyCheck(() => activeBatch !== null);
   updater.onChange(() => sendUpdateState());
   updater.start(window);
   window.webContents.on("did-finish-load", () => {
@@ -185,10 +227,7 @@ app.whenReady().then(() => {
   ipcMain.handle("update-status", () => updater.getState());
   ipcMain.handle("update-check", () => updater.check());
   ipcMain.handle("update-download", () => updater.download());
-  ipcMain.handle("update-install", () => {
-    updater.install();
-    return true;
-  });
+  ipcMain.handle("update-install", () => updater.install());
   ipcMain.handle("ffmpeg-status", () => provider.getStatus());
   ipcMain.handle("recheck-ffmpeg", async () => {
     binaryStatus = await provider.detect();
@@ -207,7 +246,7 @@ app.whenReady().then(() => {
     sendBinaryStatus();
     return binaryStatus;
   });
-  ipcMain.handle("select-files", async () => (await dialog.showOpenDialog(window, { properties: ["openFile", "multiSelections"], filters: [{ name: "Video", extensions: ["ts", "m2ts", "mp4", "mov", "mkv", "avi"] }] })).filePaths);
+  ipcMain.handle("select-files", async () => (await dialog.showOpenDialog(window, { properties: ["openFile", "multiSelections"], filters: [{ name: "Video", extensions: VIDEO_EXTENSIONS }, { name: "Alle bestanden", extensions: ["*"] }] })).filePaths);
   ipcMain.handle("probe", async (_event, filePath: string) => {
     const safePath = requirePath(filePath, "Invoerbestand");
     if (!binaryStatus.available) {
@@ -272,10 +311,25 @@ app.whenReady().then(() => {
       hardware: ffmpegStatus.hardware,
       runtime
     });
+    batchProgress.clear();
+    for (const item of preparedItems) batchProgress.set(item.id, item.status === "queued" ? 0 : 100);
+    updater.refresh();
+    refreshTaskbar();
     try {
-      await activeBatch.start(preparedItems, (update) => event.sender.send("batch-update", update));
+      await activeBatch.start(preparedItems, (update) => {
+        const { item } = update;
+        batchProgress.set(item.id, item.status === "running"
+          ? Math.max(0, Math.min(100, item.progress.percent))
+          : item.status === "queued" ? 0 : 100);
+        refreshTaskbar();
+        if (!event.sender.isDestroyed()) event.sender.send("batch-update", update);
+      });
     } finally {
       activeBatch = null;
+      batchProgress.clear();
+      refreshTaskbar();
+      updater.refresh();
+      if (!window.isDestroyed() && !window.isFocused()) window.flashFrame(true);
     }
   });
   ipcMain.on("cancel-batch", () => activeBatch?.cancelAll());
@@ -306,5 +360,8 @@ app.whenReady().then(() => {
 app.on("second-instance", () => {
   if (mainWindow && !mainWindow.isDestroyed()) showMainWindow(mainWindow);
 });
+
+// Never leave FFmpeg running in the background after the app quits.
+app.on("before-quit", () => activeBatch?.cancelAll());
 
 app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
