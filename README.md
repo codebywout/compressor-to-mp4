@@ -62,6 +62,8 @@ git tag v1.3.1
 git push origin HEAD --tags
 ```
 
+Schrijf vóór het taggen de releasenotes in `release-notes/v1.3.1.md` (zelfde naam als de tag). Die tekst komt op de GitHub Release en verschijnt in de app onder **Wat is er nieuw?**. Zonder bestand maakt GitHub automatisch notes.
+
 GitHub Actions bouwt de installer en zet `Video-Compressor-x.y.z-Setup.exe` + `latest.yml` online. Bestaande installaties vragen daarna zelf om te updaten.
 
 Lokaal publiceren kan ook:
