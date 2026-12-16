@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { calculateVideoBitrateKbps, mbToBytes, planSizeBudget } from "../src/core/bitrate";
+import { calculateVideoBitrateKbps, mbToBytes, planSizeBudget, resolutionFilter } from "../src/core/bitrate";
 
 test("converts decimal megabytes to bytes", () => assert.equal(mbToBytes(10), 10_000_000));
 test("rejects invalid target sizes", () => assert.throws(() => mbToBytes(0)));
@@ -22,4 +22,17 @@ test("long lecture at 200 MB auto-reduces audio so video stays usable", () => {
   assert.ok(budget.videoBitrateKbps >= 100, `video should be usable, got ${budget.videoBitrateKbps}`);
   const estMb = (budget.videoBitrateKbps + budget.audioBitrateKbps) * duration / 8 / 1000;
   assert.ok(estMb <= 200, `estimated ${estMb.toFixed(1)} MB should fit in 200`);
+});
+
+test("resolution filter targets the short side for landscape and portrait", () => {
+  const meta = (width: number, height: number) => ({
+    size: 1, duration: 10, width, height, frameRate: 30, videoCodec: "h264",
+    audioCodec: null, audioChannels: null, audioSampleRate: null
+  });
+  const expected = "scale='if(gte(iw,ih),-2,720)':'if(gte(iw,ih),720,-2)'";
+  assert.equal(resolutionFilter(meta(1920, 1080), "720p"), expected);
+  assert.equal(resolutionFilter(meta(1080, 1920), "720p"), expected);
+  // Portrait 720x1280 is already 720p: no upscale/downscale.
+  assert.equal(resolutionFilter(meta(720, 1280), "720p"), null);
+  assert.equal(resolutionFilter(meta(1920, 1080), "original"), null);
 });

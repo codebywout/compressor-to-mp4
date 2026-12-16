@@ -95,7 +95,10 @@ export function planSizeBudget(
 
 export function resolutionFilter(metadata: VideoMetadata, resolution: CompressionSettings["resolution"]): string | null {
   if (resolution === "original") return null;
-  const height = Number(resolution.replace("p", ""));
-  if (!Number.isInteger(height) || height <= 0 || metadata.height <= height) return null;
-  return `scale=-2:${height}`;
+  const target = Number(resolution.replace("p", ""));
+  // "720p" means the short side, so portrait phone videos are not shrunk to 404x720.
+  const shortSide = Math.min(metadata.width, metadata.height);
+  if (!Number.isInteger(target) || target <= 0 || shortSide <= target) return null;
+  // Evaluated after FFmpeg's autorotate, so rotation-tagged phone footage is handled too.
+  return `scale='if(gte(iw,ih),-2,${target})':'if(gte(iw,ih),${target},-2)'`;
 }

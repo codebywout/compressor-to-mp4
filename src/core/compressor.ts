@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdtempSync, renameSync, rmSync, statSync, unlinkSync } from "node:fs";
+import { constants as fsConstants, copyFileSync, existsSync, mkdtempSync, renameSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { MIN_VIDEO_BITRATE_KBPS, planSizeBudget, resolutionFilter } from "./bitrate";
@@ -87,12 +87,17 @@ export class Compressor {
           try {
             await this.remuxCopy(ffmpegPath, inputPath, tempOutput, metadata, emit);
             encodingMs = Date.now() - encodeStarted;
+            // MP4 container overhead (e.g. from MKV/MOV) can push a copy just over the limit.
+            if (statSync(tempOutput).size > settings.targetMb * 1_000_000) {
+              throw new Error("Stream copy overschrijdt de limiet.");
+            }
             resolved = { id: "copy", family: "cpu", codec: settings.videoCodec, label: "Stream copy (limiet gehaald)", supportsTwoPass: false };
             skipEncode = true;
           } catch {
             rmSync(tempOutput, { force: true });
+            if (this.cancelled) throw new Error("Conversie geannuleerd.");
             encodingMs = 0;
-            emit({ status: "encoding", percent: 0, speed: "", etaSeconds: null, bitrate: "", message: "Stream copy mislukt; er wordt gecomprimeerd" });
+            emit({ status: "encoding", percent: 0, speed: "", etaSeconds: null, bitrate: "", message: "Stream copy niet bruikbaar; er wordt gecomprimeerd" });
           }
         }
 
@@ -158,14 +163,15 @@ export class Compressor {
             break;
           }
           const scale = (settings.targetMb * 1_000_000 / outputBytes) * 0.94;
-          bitrate = Math.max(MIN_VIDEO_BITRATE_KBPS, Math.floor(bitrate * scale));
+          const nextBitrate = Math.max(MIN_VIDEO_BITRATE_KBPS, Math.floor(bitrate * scale));
           // Also tighten audio on later retries so long lectures can still fit.
-          if (encodeSettings.keepAudio && encodeSettings.audioBitrateKbps > 32) {
-            encodeSettings = {
-              ...encodeSettings,
-              audioBitrateKbps: Math.max(32, Math.floor(encodeSettings.audioBitrateKbps * 0.75))
-            };
-          }
+          const nextAudio = encodeSettings.keepAudio && encodeSettings.audioBitrateKbps > 32
+            ? Math.max(32, Math.floor(encodeSettings.audioBitrateKbps * 0.75))
+            : encodeSettings.audioBitrateKbps;
+          // Nothing left to lower: another identical attempt would only waste time.
+          if (nextBitrate >= bitrate && nextAudio === encodeSettings.audioBitrateKbps) break;
+          bitrate = Math.min(nextBitrate, bitrate);
+          encodeSettings = { ...encodeSettings, audioBitrateKbps: nextAudio };
         }
         if (!success) {
           throw new Error(
@@ -383,7 +389,8 @@ function moveFile(from: string, to: string): void {
   try {
     renameSync(from, to);
   } catch {
-    copyFileSync(from, to);
+    // Cross-drive move: never overwrite a file that appeared in the meantime.
+    copyFileSync(from, to, fsConstants.COPYFILE_EXCL);
     unlinkSync(from);
   }
 }

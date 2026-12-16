@@ -68,6 +68,8 @@ test("AMD and Intel stay conservative", () => {
 
 test("effective and max pixels respect downscale target", () => {
   assert.equal(effectivePixels(3840, 2160, "1080p"), 1920 * 1080);
+  assert.equal(effectivePixels(2160, 3840, "1080p"), 1920 * 1080);
+  assert.equal(effectivePixels(1080, 1920, "1080p"), 1080 * 1920);
   assert.equal(maxPixelsInBatch([
     { metadata: { width: 1280, height: 720 }, settings: { resolution: "original" } },
     { metadata: { width: 3840, height: 2160 }, settings: { resolution: "original" } }

@@ -157,7 +157,9 @@ export function buildVideoEncodeArgs(encoder: ResolvedEncoder, preset: SpeedPres
     "-b:v", `${rate}k`,
     "-maxrate", `${maxrate}k`,
     "-bufsize", `${bufsize}k`,
-    "-pix_fmt", "yuv420p"
+    "-pix_fmt", "yuv420p",
+    // Apple players (QuickTime, iOS, macOS) only open HEVC-in-MP4 tagged as hvc1.
+    ...(encoder.codec === "h265" ? ["-tag:v", "hvc1"] : [])
   ];
 }
 

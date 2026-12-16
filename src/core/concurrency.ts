@@ -64,10 +64,11 @@ export function effectivePixels(width: number, height: number, resolution: strin
   const w = Number.isFinite(width) && width > 0 ? width : 1280;
   const h = Number.isFinite(height) && height > 0 ? height : 720;
   if (resolution === "original") return w * h;
-  const targetHeight = Number(String(resolution).replace("p", ""));
-  if (!Number.isFinite(targetHeight) || targetHeight <= 0 || h <= targetHeight) return w * h;
-  const scale = targetHeight / h;
-  return Math.round(w * scale) * targetHeight;
+  const target = Number(String(resolution).replace("p", ""));
+  const shortSide = Math.min(w, h);
+  if (!Number.isFinite(target) || target <= 0 || shortSide <= target) return w * h;
+  const scale = target / shortSide;
+  return Math.round(Math.max(w, h) * scale) * target;
 }
 
 function clampInt(value: number, min: number, max: number): number {

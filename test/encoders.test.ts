@@ -78,3 +78,10 @@ test("recommended concurrency stays conservative for GPU", () => {
   assert.equal(recommendedConcurrency("cpu", 16), 4);
   assert.equal(recommendedConcurrency("cpu", 4), 1);
 });
+
+test("H.265 output is tagged hvc1 for Apple players; H.264 is not", () => {
+  const hevc = buildVideoEncodeArgs(selectEncoder("cpu", "h265", hardware), "medium", 1500);
+  assert.deepEqual(hevc.slice(hevc.indexOf("-tag:v"), hevc.indexOf("-tag:v") + 2), ["-tag:v", "hvc1"]);
+  const avc = buildVideoEncodeArgs(selectEncoder("cpu", "h264", hardware), "medium", 1500);
+  assert.equal(avc.includes("-tag:v"), false);
+});
