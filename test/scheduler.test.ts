@@ -52,3 +52,14 @@ test("equal weights keep original order", () => {
   const second = item("second", 30, 1920, 1080);
   assert.equal(selectNextQueuedItem([first, second])?.id, "first");
 });
+
+test("transcription weight depends on duration, not resolution", () => {
+  const small = item("a", 60, 640, 360);
+  const huge = item("b", 60, 3840, 2160);
+  small.settings = { ...small.settings, mode: "transcribe" };
+  huge.settings = { ...huge.settings, mode: "transcribe" };
+  assert.equal(estimateJobWeight(small), estimateJobWeight(huge));
+  const longer = item("c", 120, 640, 360);
+  longer.settings = { ...longer.settings, mode: "transcribe" };
+  assert.ok(estimateJobWeight(longer) > estimateJobWeight(small));
+});

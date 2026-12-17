@@ -15,6 +15,8 @@ export function estimateJobWeight(item: Pick<BatchItem, "metadata" | "settings">
   const fps = Number.isFinite(item.metadata.frameRate) && item.metadata.frameRate > 0
     ? item.metadata.frameRate
     : 30;
+  // Speech recognition cost scales with audio length only, not with the picture.
+  if (item.settings.mode === "transcribe") return duration;
   const pixels = effectivePixels(item.metadata.width, item.metadata.height, item.settings.resolution);
   const modeFactor = item.settings.mode === "convert" ? 0.15 : 1;
   const presetFactor = presetWeight(item.settings.preset);

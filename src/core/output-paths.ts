@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join, parse, resolve } from "node:path";
 
 /**
- * Reserves unique MP4 output paths for concurrent jobs.
+ * Reserves unique output paths (MP4 by default, .txt for transcripts) for concurrent jobs.
  * On Windows, reservation keys are case-insensitive.
  */
 export class OutputPathAllocator {
@@ -25,14 +25,14 @@ export class OutputPathAllocator {
   }
 
   /**
-   * Reserve a unique sibling MP4 path for an input file.
+   * Reserve a unique sibling output path for an input file.
    * Skips names that are reserved or already present on disk.
    */
-  reserveFromInput(inputPath: string, outputDirectory?: string): string {
+  reserveFromInput(inputPath: string, outputDirectory?: string, extension = ".mp4"): string {
     const parsed = parse(inputPath);
     const directory = outputDirectory ?? parsed.dir;
     for (let index = 0; index <= 10_000; index++) {
-      const fileName = index === 0 ? `${parsed.name}.mp4` : `${parsed.name} (${index}).mp4`;
+      const fileName = index === 0 ? `${parsed.name}${extension}` : `${parsed.name} (${index})${extension}`;
       const candidate = join(directory, fileName);
       const reservationKey = this.key(candidate);
       if (this.reserved.has(reservationKey)) continue;
@@ -47,14 +47,14 @@ export class OutputPathAllocator {
    * Re-check just before the final move. If the reserved path became occupied
    * by something else on disk, release it and reserve a new free name.
    */
-  ensureStillAvailable(reservedPath: string, inputPath: string, outputDirectory?: string): string {
+  ensureStillAvailable(reservedPath: string, inputPath: string, outputDirectory?: string, extension = ".mp4"): string {
     const reservationKey = this.key(reservedPath);
     if (!this.reserved.has(reservationKey)) {
-      return this.reserveFromInput(inputPath, outputDirectory);
+      return this.reserveFromInput(inputPath, outputDirectory, extension);
     }
     if (!existsSync(reservedPath)) return reservedPath;
     this.reserved.delete(reservationKey);
-    return this.reserveFromInput(inputPath, outputDirectory);
+    return this.reserveFromInput(inputPath, outputDirectory, extension);
   }
 }
 

@@ -259,6 +259,9 @@ input[type="number"]:focus, select:focus { border-color: var(--accent); }
 .mode-card input, .choice-card input { position: absolute; opacity: 0; pointer-events: none; }
 .mode-card strong, .choice-card strong { display: block; font-size: 13px; color: var(--text); }
 .mode-card small, .choice-card small { display: block; margin-top: 3px; color: var(--text-2); font-size: 11px; }
+.mode-grid .span-2 { grid-column: span 2; }
+.whisper-inline { margin: 4px 0 12px; display: grid; gap: 8px; }
+.whisper-inline p { margin: 0; font-size: 12px; }
 .mode-card:has(input:checked), .choice-card:has(input:checked) {
   border-color: var(--accent);
   background: var(--accent-soft);
@@ -343,6 +346,9 @@ input[type="number"]:focus, select:focus { border-color: var(--accent); }
 .file-table { width: 100%; border-collapse: collapse; }
 .file-table .num { text-align: right; font-variant-numeric: tabular-nums; }
 .file-table.convert-mode .col-target-head { display: none; }
+.file-table.transcribe-mode .col-target-head { display: none; }
+.file-row .icon-doc, .file-row.is-transcript .icon-play { display: none; }
+.file-row.is-transcript .icon-doc { display: inline; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .file-table th, .file-table td {
   padding: 8px 10px;

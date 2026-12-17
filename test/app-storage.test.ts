@@ -77,3 +77,14 @@ test("detects encoder support from ffmpeg listing text", () => {
   assert.deepEqual(parseEncoderSupport(" V..... libx264\n A..... aac"), { h264: true, h265: false, aac: true });
   assert.deepEqual(parseEncoderSupport(""), { h264: false, h265: false, aac: false });
 });
+
+test("keeps transcribe preferences and drops unknown models or languages", () => {
+  const valid = parsePreferencesJson(JSON.stringify({ mode: "transcribe", transcriptLanguage: "nl", whisperModel: "large-v3-turbo" }));
+  assert.equal(valid?.mode, "transcribe");
+  assert.equal(valid?.transcriptLanguage, "nl");
+  assert.equal(valid?.whisperModel, "large-v3-turbo");
+  const invalid = parsePreferencesJson(JSON.stringify({ mode: "dictate", transcriptLanguage: "xx", whisperModel: "huge" }));
+  assert.equal(invalid?.mode, undefined);
+  assert.equal(invalid?.transcriptLanguage, undefined);
+  assert.equal(invalid?.whisperModel, undefined);
+});

@@ -2,6 +2,8 @@ import { Compressor } from "./compressor";
 import { EMPTY_HARDWARE, HardwareCapabilities } from "./encoders";
 import { OutputPathAllocator } from "./output-paths";
 import { selectNextQueuedItem } from "./scheduler";
+import { Transcriber } from "./transcriber";
+import { WhisperRuntime } from "./whisper-provider";
 import { BatchItem, BatchRuntimeInfo, BatchSummary, BatchUpdate, CompressionProgress } from "../shared/types";
 
 export type BatchListener = (update: BatchUpdate) => void;
@@ -9,17 +11,20 @@ export type BatchListener = (update: BatchUpdate) => void;
 export interface BatchManagerOptions {
   hardware?: HardwareCapabilities;
   runtime?: BatchRuntimeInfo;
+  /** Required when the batch contains transcribe items. */
+  whisper?: WhisperRuntime;
 }
 
 export class BatchManager {
   private items = new Map<string, BatchItem>();
-  private active = new Map<string, Compressor>();
+  private active = new Map<string, { cancel(): void }>();
   private cancelled = false;
   private running = false;
   private listener: BatchListener | null = null;
   private readonly outputAllocator = new OutputPathAllocator();
   private readonly hardware: HardwareCapabilities;
   private readonly runtime: BatchRuntimeInfo;
+  private readonly whisper: WhisperRuntime | null;
 
   constructor(
     private readonly ffmpegPath: string,
@@ -28,6 +33,7 @@ export class BatchManager {
   ) {
     if (!Number.isInteger(concurrency) || concurrency < 1) throw new Error("Paralleliteit moet minstens 1 zijn.");
     this.hardware = options.hardware ?? EMPTY_HARDWARE;
+    this.whisper = options.whisper ?? null;
     this.runtime = options.runtime ?? {
       concurrency,
       concurrencyMode: "manual",
@@ -60,7 +66,7 @@ export class BatchManager {
 
   cancelAll(): void {
     this.cancelled = true;
-    for (const compressor of this.active.values()) compressor.cancel();
+    for (const job of this.active.values()) job.cancel();
   }
 
   cancelItem(id: string): void {
@@ -85,20 +91,27 @@ export class BatchManager {
       const item = this.claimNext();
       if (!item) return;
       this.emit(listener, item);
-      const compressor = new Compressor();
-      this.active.set(item.id, compressor);
+      const onProgress = (progress: CompressionProgress): void => {
+        item.progress = progress;
+        this.emit(listener, item);
+      };
       try {
-        item.result = await compressor.compress(
-          this.ffmpegPath,
-          item.inputPath,
-          item.metadata,
-          item.settings,
-          (progress) => {
-            item.progress = progress;
-            this.emit(listener, item);
-          },
-          { outputAllocator: this.outputAllocator, hardware: this.hardware }
-        );
+        if (item.settings.mode === "transcribe") {
+          if (!this.whisper) throw new Error("Spraakherkenning is niet geïnstalleerd. Installeer ze via Instellingen.");
+          const transcriber = new Transcriber();
+          this.active.set(item.id, transcriber);
+          item.result = await transcriber.transcribe(
+            this.ffmpegPath, this.whisper, item.inputPath, item.metadata, item.settings, onProgress,
+            { outputAllocator: this.outputAllocator }
+          );
+        } else {
+          const compressor = new Compressor();
+          this.active.set(item.id, compressor);
+          item.result = await compressor.compress(
+            this.ffmpegPath, item.inputPath, item.metadata, item.settings, onProgress,
+            { outputAllocator: this.outputAllocator, hardware: this.hardware }
+          );
+        }
         if (!item.result?.outputPath) {
           item.status = "failed";
           item.error = "Uitvoerbestand ontbreekt na verwerking.";

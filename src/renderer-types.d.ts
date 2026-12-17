@@ -1,6 +1,7 @@
-import type { BatchItem, BatchUpdate, VideoMetadata } from "./shared/types";
+import type { BatchItem, BatchUpdate, VideoMetadata, WhisperModelId } from "./shared/types";
 import type { FfmpegStatus } from "./core/ffmpeg-provider";
 import type { UpdateState } from "./core/updater";
+import type { WhisperStatus } from "./core/whisper-provider";
 
 export {};
 
@@ -21,6 +22,10 @@ declare global {
       recheckFfmpeg(): Promise<FfmpegStatus>;
       selectFfmpeg(): Promise<FfmpegStatus>;
       installFfmpeg(): Promise<FfmpegStatus>;
+      whisperStatus(): Promise<WhisperStatus>;
+      installWhisper(model: WhisperModelId, cuda: boolean): Promise<WhisperStatus>;
+      onWhisperStatus(callback: (status: WhisperStatus) => void): void;
+      onWhisperInstallProgress(callback: (percent: number) => void): void;
       startBatch(items: BatchItem[], concurrency: number): Promise<void>;
       cancelBatch(): void;
       cancelItem(id: string): void;

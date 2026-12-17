@@ -1,7 +1,9 @@
 export type ThemePreference = "system" | "light" | "dark";
 
 export interface StoredPreferences {
-  mode?: "compress" | "convert";
+  mode?: "compress" | "convert" | "transcribe";
+  transcriptLanguage?: string;
+  whisperModel?: string;
   targetMb?: number;
   concurrency?: number;
   audioBitrate?: string;
@@ -33,6 +35,8 @@ const ENCODERS = new Set(["auto", "cpu", "nvidia", "intel", "amd"]);
 const PRESETS = new Set(["ultrafast", "veryfast", "faster", "fast", "medium", "slow"]);
 const RESOLUTIONS = new Set(["original", "1080p", "720p", "480p"]);
 const FRAMERATES = new Set(["original", "24", "25", "30", "60"]);
+const LANGUAGES = new Set(["auto", "nl", "en", "fr", "de", "es"]);
+const WHISPER_MODELS = new Set(["base", "small", "large-v3-turbo"]);
 
 export function parsePreferencesJson(raw: string | null): StoredPreferences | null {
   if (!raw) return null;
@@ -40,7 +44,9 @@ export function parsePreferencesJson(raw: string | null): StoredPreferences | nu
     const value = JSON.parse(raw) as StoredPreferences;
     if (!value || typeof value !== "object") return null;
     const preferences: StoredPreferences = {};
-    if (value.mode === "compress" || value.mode === "convert") preferences.mode = value.mode;
+    if (value.mode === "compress" || value.mode === "convert" || value.mode === "transcribe") preferences.mode = value.mode;
+    if (typeof value.transcriptLanguage === "string" && LANGUAGES.has(value.transcriptLanguage)) preferences.transcriptLanguage = value.transcriptLanguage;
+    if (typeof value.whisperModel === "string" && WHISPER_MODELS.has(value.whisperModel)) preferences.whisperModel = value.whisperModel;
     if (typeof value.targetMb === "number" && Number.isFinite(value.targetMb) && value.targetMb > 0) {
       preferences.targetMb = value.targetMb;
     }

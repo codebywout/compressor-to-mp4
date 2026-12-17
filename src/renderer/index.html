@@ -149,6 +149,10 @@
                     <input type="radio" name="processing-mode" value="convert">
                     <span><strong>Naar MP4</strong></span>
                   </label>
+                  <label class="mode-card span-2">
+                    <input type="radio" name="processing-mode" value="transcribe">
+                    <span><strong>Transcriberen</strong><small>Gesproken tekst naar een .txt-bestand</small></span>
+                  </label>
                 </div>
 
                 <div class="form-grid">
@@ -166,6 +170,29 @@
                     </select>
                   </label>
                   <label class="check span-2" id="keep-audio-field"><input id="keep-audio" type="checkbox" checked><span>Geluid behouden</span></label>
+                  <label id="language-field" class="hidden">Taal
+                    <select id="transcript-language">
+                      <option value="auto" selected>Automatisch</option>
+                      <option value="nl">Nederlands</option>
+                      <option value="en">Engels</option>
+                      <option value="fr">Frans</option>
+                      <option value="de">Duits</option>
+                      <option value="es">Spaans</option>
+                    </select>
+                  </label>
+                  <label id="model-field" class="hidden">Kwaliteit
+                    <select id="whisper-model">
+                      <option value="base">Snel</option>
+                      <option value="small" selected>Normaal</option>
+                      <option value="large-v3-turbo">Nauwkeurig</option>
+                    </select>
+                  </label>
+                </div>
+                <div id="whisper-inline" class="whisper-inline hidden">
+                  <p id="whisper-inline-text" class="muted"></p>
+                  <label id="whisper-inline-cuda-field" class="check hidden"><input id="whisper-inline-cuda" type="checkbox" checked><span>NVIDIA-versnelling meenemen (+735 MB, ±10× sneller)</span></label>
+                  <button id="whisper-inline-install" class="btn primary wide" type="button">Spraakherkenning installeren</button>
+                  <div id="whisper-inline-progress-wrap" class="progress hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="Installatievoortgang"><div id="whisper-inline-progress"></div></div>
                 </div>
                 <p id="encoder-hint" class="hidden" aria-hidden="true"></p>
                 <p id="convert-note" class="hidden" aria-hidden="true"></p>
@@ -334,6 +361,21 @@
               </div>
             </section>
 
+            <section class="panel" id="whisper-panel">
+              <h2>Spraakherkenning</h2>
+              <p id="whisper-status" class="status-line">Bezig met zoeken…</p>
+              <p class="muted">Transcriberen werkt volledig op deze computer met whisper.cpp; het geluid verlaat je pc niet. Kies de kwaliteit bij <strong>Transcriberen</strong> in de Converter.</p>
+              <dl id="whisper-models" class="detail-list"></dl>
+              <div class="btn-row">
+                <button id="whisper-install-button" class="btn primary" type="button">Installeren</button>
+                <button id="whisper-cuda-button" class="btn secondary hidden" type="button">NVIDIA-versnelling installeren</button>
+              </div>
+              <p id="whisper-cuda-note" class="muted hidden">De NVIDIA-versie is een download van 735 MB en neemt uitgepakt ±1,3 GB in. De tekst blijft gelijk, maar lange video’s zijn ongeveer 10× sneller klaar. Lukt het op de videokaart niet, dan valt de app vanzelf terug op de processor.</p>
+              <div id="whisper-install" class="hidden">
+                <div class="progress"><div id="whisper-install-progress"></div></div>
+              </div>
+            </section>
+
             <section class="panel" id="settings-update-panel">
               <h2>Updates</h2>
               <p id="settings-update-status" class="status-line">Nog niet gecontroleerd.</p>
@@ -396,7 +438,7 @@
         <div class="row-actions">
           <button type="button" class="btn icon" data-action="cancel" title="Annuleren" aria-label="Annuleren"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="1.5" fill="currentColor"/></svg></button>
           <button type="button" class="btn icon" data-action="retry" title="Opnieuw" aria-label="Opnieuw"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 2a6 6 0 1 0 5.3 3.2H11A4 4 0 1 1 8 4v2l3.5-2L8 0v2z" fill="currentColor"/></svg></button>
-          <button type="button" class="btn icon" data-action="open" title="Afspelen" aria-label="Afspelen"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 2.5v11l10-5.5L4 2.5z" fill="currentColor"/></svg></button>
+          <button type="button" class="btn icon" data-action="open" title="Afspelen" aria-label="Afspelen"><svg class="icon-play" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 2.5v11l10-5.5L4 2.5z" fill="currentColor"/></svg><svg class="icon-doc" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 1.5h5.5L13 5v9.5H4v-13zm5 .9V5.5h3.1L9 2.4zM6 8h5v1H6V8zm0 2.2h5v1H6v-1zm0 2.2h3.5v1H6v-1z" fill="currentColor"/></svg></button>
           <button type="button" class="btn icon" data-action="reveal" title="In map" aria-label="In map"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2 3.5h5l1.5 1.5H14v8H2v-9.5z" fill="currentColor"/></svg></button>
           <button type="button" class="btn icon" data-action="save" title="Opslaan als" aria-label="Opslaan als"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 2h8l2 2v10H3V2zm2 0v4h6V2H5zm1 7a2 2 0 1 0 0 4 2 2 0 0 0 0-4z" fill="currentColor"/></svg></button>
           <button type="button" class="btn icon danger" data-action="remove" title="Verwijderen" aria-label="Verwijderen"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4.2 3.5 3.5 4.2 7.3 8l-3.8 3.8.7.7L8 8.7l3.8 3.8.7-.7L8.7 8l3.8-3.8-.7-.7L8 7.3 4.2 3.5z" fill="currentColor"/></svg></button>

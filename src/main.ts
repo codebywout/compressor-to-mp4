@@ -10,6 +10,7 @@ import { cleanupStaleWorkDirs } from "./core/temp-cleanup";
 import { BatchItem, BatchRuntimeInfo } from "./shared/types";
 import { FfmpegProvider } from "./core/ffmpeg-provider";
 import { AppUpdater } from "./core/updater";
+import { isWhisperModelId, WhisperProvider, WhisperRuntime } from "./core/whisper-provider";
 
 type ThemeSource = "system" | "light" | "dark";
 
@@ -85,7 +86,11 @@ function validateBatchItem(item: BatchItem): void {
   if (!item || typeof item !== "object" || typeof item.id !== "string") throw new Error("Ongeldig batchitem.");
   requirePath(item.inputPath, "Invoerpad");
   if (!item.id || !Number.isFinite(item.metadata.duration) || item.metadata.duration <= 0) throw new Error("Ongeldige batchmetadata.");
-  if (!["compress", "convert"].includes(item.settings.mode)) throw new Error("Ongeldige verwerkingsmodus.");
+  if (!["compress", "convert", "transcribe"].includes(item.settings.mode)) throw new Error("Ongeldige verwerkingsmodus.");
+  if (item.settings.mode === "transcribe") {
+    if (!isWhisperModelId(item.settings.whisperModel ?? "small")) throw new Error("Ongeldig spraakmodel.");
+    if (!["auto", "nl", "en", "fr", "de", "es"].includes(item.settings.transcriptLanguage ?? "auto")) throw new Error("Ongeldige taal.");
+  }
   if (item.settings.mode === "compress" && (!Number.isFinite(item.settings.targetMb) || item.settings.targetMb <= 0)) throw new Error("Doelgrootte moet groter zijn dan 0 MB.");
   if (!["h264", "h265"].includes(item.settings.videoCodec)) throw new Error("Ongeldige compressie-instellingen.");
   if (!["ultrafast", "veryfast", "faster", "fast", "medium", "slow"].includes(item.settings.preset)) throw new Error("Ongeldige compressie-instellingen.");
@@ -171,6 +176,10 @@ app.whenReady().then(() => {
   });
   const provider = new FfmpegProvider(join(process.resourcesPath, "ffmpeg"), appDirectory());
   const updater = new AppUpdater();
+  const whisperProvider = new WhisperProvider(join(appDirectory(), "whisper"));
+  const sendWhisperStatus = () => {
+    if (!window.isDestroyed()) window.webContents.send("whisper-status", whisperProvider.getStatus());
+  };
   let binaryStatus = provider.getStatus();
   const sendBinaryStatus = () => {
     binaryStatus = provider.getStatus();
@@ -201,6 +210,7 @@ app.whenReady().then(() => {
   window.webContents.on("did-finish-load", () => {
     sendBinaryStatus();
     sendUpdateState();
+    sendWhisperStatus();
   });
   ipcMain.handle("app-info", () => ({
     name: app.getName(),
@@ -246,6 +256,18 @@ app.whenReady().then(() => {
     sendBinaryStatus();
     return binaryStatus;
   });
+  ipcMain.handle("whisper-status", () => whisperProvider.getStatus());
+  ipcMain.handle("install-whisper", async (event, model: unknown, cuda: unknown) => {
+    if (!isWhisperModelId(model)) throw new Error("Ongeldig spraakmodel.");
+    if (activeBatch) throw new Error("Wacht tot de verwerking klaar is voordat je de spraakherkenning installeert.");
+    try {
+      return await whisperProvider.install(model, (percent) => {
+        if (!event.sender.isDestroyed()) event.sender.send("whisper-install-progress", percent);
+      }, { cuda: cuda === true });
+    } finally {
+      sendWhisperStatus();
+    }
+  });
   ipcMain.handle("select-files", async () => (await dialog.showOpenDialog(window, { properties: ["openFile", "multiSelections"], filters: [{ name: "Video", extensions: VIDEO_EXTENSIONS }, { name: "Alle bestanden", extensions: ["*"] }] })).filePaths);
   ipcMain.handle("probe", async (_event, filePath: string) => {
     const safePath = requirePath(filePath, "Invoerbestand");
@@ -286,6 +308,18 @@ app.whenReady().then(() => {
         };
       }
     }));
+    // The renderer sends one mode per batch; a transcription batch needs the program and the chosen model.
+    let whisper: WhisperRuntime | undefined;
+    const transcribing = preparedItems.some((item) => item.status === "queued" && item.settings.mode === "transcribe");
+    if (transcribing) {
+      if (whisperProvider.isInstalling()) throw new Error("De spraakherkenning wordt nog geïnstalleerd. Wacht tot dat klaar is.");
+      await whisperProvider.detect();
+      sendWhisperStatus();
+      const model = preparedItems.find((item) => item.settings.mode === "transcribe")?.settings.whisperModel ?? "small";
+      const runtime = whisperProvider.runtimeFor(model);
+      if (typeof runtime === "string") throw new Error(runtime);
+      whisper = runtime;
+    }
     const queuedItems = preparedItems.filter((item) => item.status === "queued");
     const sample = queuedItems[0];
     const preference = sample?.settings.encoderPreference ?? "auto";
@@ -293,7 +327,8 @@ app.whenReady().then(() => {
     const selected = selectEncoder(preference, codec, ffmpegStatus.hardware);
     const resources = await readSystemResources();
     const concurrencyMode = concurrency === 0 ? "auto" as const : "manual" as const;
-    const effectiveConcurrency = concurrency === 0
+    // Whisper already uses every core for one file; running two at once only makes both slower.
+    const effectiveConcurrency = transcribing ? 1 : concurrency === 0
       ? computeAdaptiveConcurrency({
           family: selected.family,
           maxPixels: maxPixelsInBatch(queuedItems),
@@ -303,13 +338,14 @@ app.whenReady().then(() => {
       : concurrency;
     const runtime: BatchRuntimeInfo = {
       concurrency: effectiveConcurrency,
-      concurrencyMode,
-      encoderFamily: selected.family,
-      encoderLabel: selected.label
+      concurrencyMode: transcribing ? "manual" : concurrencyMode,
+      encoderFamily: whisper ? (whisper.accelerator === "cuda" ? "nvidia" : "cpu") : selected.family,
+      encoderLabel: whisper ? `Whisper (${whisper.modelLabel}${whisper.accelerator === "cuda" ? " · NVIDIA" : ""})` : selected.label
     };
     activeBatch = new BatchManager(provider.getFfmpegPath(), effectiveConcurrency, {
       hardware: ffmpegStatus.hardware,
-      runtime
+      runtime,
+      whisper
     });
     batchProgress.clear();
     for (const item of preparedItems) batchProgress.set(item.id, item.status === "queued" ? 0 : 100);
@@ -338,13 +374,18 @@ app.whenReady().then(() => {
   ipcMain.handle("show-in-folder", (_event, filePath: string) => shell.showItemInFolder(requirePath(filePath, "Pad")));
   ipcMain.handle("save-copy", async (event, filePath: string) => {
     requirePath(filePath, "Bestand");
-    const result = await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender)!, { defaultPath: filePath, filters: [{ name: "MP4 video", extensions: ["mp4"] }] });
+    const isText = filePath.toLowerCase().endsWith(".txt");
+    const filters = isText ? [{ name: "Tekstbestand", extensions: ["txt"] }] : [{ name: "MP4 video", extensions: ["mp4"] }];
+    const result = await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender)!, { defaultPath: filePath, filters });
     if (!result.canceled && result.filePath) {
       const { copyFile } = await import("node:fs/promises");
       await copyFile(filePath, result.filePath);
       return result.filePath;
     }
     return null;
+  });
+  void whisperProvider.detect().then(sendWhisperStatus).catch((error: Error) => {
+    console.warn(`[Whisper] Detectie mislukt: ${error.message}`);
   });
   void provider.detect().then((status) => {
     binaryStatus = status;

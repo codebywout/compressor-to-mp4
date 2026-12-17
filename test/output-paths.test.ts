@@ -101,3 +101,16 @@ test("release allows reusing a name", () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("reserves .txt transcripts next to the input without clashing with videos", () => {
+  const root = mkdtempSync(join(tmpdir(), "vc-out-"));
+  try {
+    writeFileSync(join(root, "lecture.txt"), "existing notes");
+    const allocator = new OutputPathAllocator();
+    assert.equal(allocator.reserveFromInput(join(root, "lecture.mp4"), undefined, ".txt"), join(root, "lecture (1).txt"));
+    assert.equal(allocator.reserveFromInput(join(root, "lecture.mkv"), undefined, ".txt"), join(root, "lecture (2).txt"));
+    assert.equal(allocator.reserveFromInput(join(root, "lecture.mkv")), join(root, "lecture.mp4"));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

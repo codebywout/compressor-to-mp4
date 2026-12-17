@@ -3,6 +3,9 @@ type CompressionResult = import("./shared/types").CompressionResult;
 type CompressionSettings = import("./shared/types").CompressionSettings;
 type FfmpegStatus = import("./core/ffmpeg-provider").FfmpegStatus;
 type UpdateState = import("./core/updater").UpdateState;
+type WhisperStatus = import("./core/whisper-provider").WhisperStatus;
+type WhisperModelId = import("./shared/types").WhisperModelId;
+type TranscriptLanguage = import("./shared/types").TranscriptLanguage;
 
 type QueueFilter = "all" | "active" | "done" | "problem";
 type ToastTone = "info" | "ok" | "error";
@@ -10,7 +13,9 @@ type PageId = "converter" | "history" | "settings" | "about";
 type ThemePreference = "system" | "light" | "dark";
 
 interface Preferences {
-  mode?: "compress" | "convert";
+  mode?: CompressionSettings["mode"];
+  transcriptLanguage?: TranscriptLanguage;
+  whisperModel?: WhisperModelId;
   targetMb?: number;
   concurrency?: number;
   audioBitrate?: string;
@@ -76,6 +81,53 @@ let lastUpdateCheck: Date | null = null;
 let manualUpdateCheck = false;
 let dismissedUpdateKey: string | null = null;
 let addingFiles = false;
+let whisperStatusCache: WhisperStatus | null = null;
+let whisperInstalling = false;
+
+/** Same numbers as WHISPER_MODELS in the main process; only used for UI copy. */
+const WHISPER_MODEL_COPY: Record<WhisperModelId, { label: string; megabytes: number }> = {
+  base: { label: "Snel", megabytes: 148 },
+  small: { label: "Normaal", megabytes: 488 },
+  "large-v3-turbo": { label: "Nauwkeurig", megabytes: 574 }
+};
+const WHISPER_PROGRAM_MEGABYTES = 9;
+const WHISPER_CUDA_MEGABYTES = 735;
+const LANGUAGE_LABEL: Record<string, string> = { nl: "Nederlands", en: "Engels", fr: "Frans", de: "Duits", es: "Spaans" };
+
+function isTranscript(result: CompressionResult | null | undefined): boolean {
+  return Boolean(result && (result.settings.mode === "transcribe" || result.outputPath.toLowerCase().endsWith(".txt")));
+}
+
+function selectedWhisperModel(): WhisperModelId {
+  const value = $<HTMLSelectElement>("whisper-model").value;
+  return value === "base" || value === "large-v3-turbo" ? value : "small";
+}
+
+/** Null when transcription can start with the chosen model, otherwise what is missing. */
+function whisperProblem(): string | null {
+  const status = whisperStatusCache;
+  if (!status || status.state === "checking") return "Spraakherkenning wordt gecontroleerd…";
+  if (whisperInstalling) return "Spraakherkenning wordt geïnstalleerd…";
+  if (!status.binary) return "Installeer eerst de spraakherkenning.";
+  if (!status.models[selectedWhisperModel()]) return `Download eerst het model "${WHISPER_MODEL_COPY[selectedWhisperModel()].label}".`;
+  return null;
+}
+
+function whisperDownloadMegabytes(model: WhisperModelId, withCuda = false): number {
+  const status = whisperStatusCache;
+  return (status?.binary ? 0 : WHISPER_PROGRAM_MEGABYTES)
+    + (status?.models[model] ? 0 : WHISPER_MODEL_COPY[model].megabytes)
+    + (withCuda && !status?.cuda ? WHISPER_CUDA_MEGABYTES : 0);
+}
+
+/** NVIDIA card present but the NVIDIA build is not installed yet. */
+function cudaOffered(): boolean {
+  return Boolean(whisperStatusCache?.nvidiaGpu && !whisperStatusCache.cuda);
+}
+
+function inlineWantsCuda(): boolean {
+  return cudaOffered() && $<HTMLInputElement>("whisper-inline-cuda").checked;
+}
 
 function getApi(): Window["videoCompressor"] {
   if (!window.videoCompressor) throw new Error("De preload-API is niet geladen. Start de applicatie opnieuw.");
@@ -140,7 +192,7 @@ function notify(title: string, body: string): void {
 
 function currentMode(): CompressionSettings["mode"] {
   const checked = document.querySelector<HTMLInputElement>('input[name="processing-mode"]:checked');
-  return checked?.value === "convert" ? "convert" : "compress";
+  return checked?.value === "convert" || checked?.value === "transcribe" ? checked.value : "compress";
 }
 
 function readSettings(): CompressionSettings {
@@ -155,7 +207,9 @@ function readSettings(): CompressionSettings {
     frameRate: frame === "original" ? "original" : Number(frame),
     preset: $<HTMLSelectElement>("preset").value as CompressionSettings["preset"],
     keepAudio: $<HTMLInputElement>("keep-audio").checked,
-    encoderPreference: $<HTMLSelectElement>("encoder-preference").value as CompressionSettings["encoderPreference"]
+    encoderPreference: $<HTMLSelectElement>("encoder-preference").value as CompressionSettings["encoderPreference"],
+    transcriptLanguage: $<HTMLSelectElement>("transcript-language").value as TranscriptLanguage,
+    whisperModel: selectedWhisperModel()
   };
 }
 
@@ -176,6 +230,7 @@ function validateForStart(settings: CompressionSettings): string | null {
     const targetMb = Number($<HTMLInputElement>("target-mb").value);
     if (!Number.isFinite(targetMb) || targetMb <= 0) return "Vul een doelgrootte groter dan 0 MB in.";
   }
+  if (settings.mode === "transcribe") return whisperProblem();
   const concurrency = readConcurrency();
   if (!Number.isInteger(concurrency) || concurrency < 0 || concurrency > 8) return "Gelijktijdige taken moeten Auto of 1–8 zijn.";
   if (settings.videoCodec === "h265" && (!ffmpegStatusCache?.available || !ffmpegStatusCache.codecs.h265)) {
@@ -219,10 +274,20 @@ function matchesFilter(item: BatchItem): boolean {
 }
 
 function savingLabel(result: CompressionResult): { text: string; tone: "ok" | "warn" } {
+  if (isTranscript(result)) return { text: wordLabel(result.wordCount), tone: "ok" };
   if (result.originalBytes <= 0) return { text: "—", tone: "ok" };
   const ratio = 1 - result.outputBytes / result.originalBytes;
   const text = `${Math.abs(ratio * 100).toFixed(1)}%`;
   return ratio >= 0 ? { text: `${text} kleiner`, tone: "ok" } : { text: `${text} groter`, tone: "warn" };
+}
+
+function wordLabel(count: number | undefined): string {
+  if (count == null) return "Tekst";
+  return `${count.toLocaleString("nl-BE")} woord${count === 1 ? "" : "en"}`;
+}
+
+function bytesSaved(item: BatchItem): number {
+  return item.result && !isTranscript(item.result) ? item.result.originalBytes - item.result.outputBytes : 0;
 }
 
 function noteFor(item: BatchItem, settings: CompressionSettings): { text: string; tone: string } {
@@ -241,6 +306,9 @@ function noteFor(item: BatchItem, settings: CompressionSettings): { text: string
   }
   if (message && message !== STATUS_LABEL[item.status] && message !== "Wachtend") {
     return { text: message, tone: item.status === "failed" ? "error" : "" };
+  }
+  if (item.status === "queued" && settings.mode === "transcribe" && item.metadata.duration > 0 && !item.metadata.audioCodec) {
+    return { text: "Geen geluidsspoor: er valt niets te transcriberen.", tone: "warn" };
   }
   if (item.status === "queued" && settings.mode === "compress" && item.metadata.size > 0 && settings.targetMb * 1_000_000 >= item.metadata.size) {
     return { text: "Al kleiner dan de limiet: wordt alleen naar MP4 gekopieerd.", tone: "warn" };
@@ -312,6 +380,16 @@ function patchRow(row: HTMLElement, item: BatchItem): void {
   showAction(row, "cancel", batchRunning && (item.status === "queued" || item.status === "running"));
   showAction(row, "retry", item.status === "failed" || item.status === "cancelled");
   showAction(row, "open", Boolean(item.result));
+  const openButton = row.querySelector<HTMLButtonElement>('[data-action="open"]');
+  if (openButton) {
+    const transcript = isTranscript(item.result);
+    row.classList.toggle("is-transcript", transcript);
+    const label = transcript ? "Openen" : "Afspelen";
+    if (openButton.title !== label) {
+      openButton.title = label;
+      openButton.setAttribute("aria-label", label);
+    }
+  }
   showAction(row, "reveal", Boolean(item.result));
   showAction(row, "save", Boolean(item.result));
   showAction(row, "remove", item.status !== "running");
@@ -352,7 +430,7 @@ function renderQueue(): void {
 
 function renderSummary(): void {
   const summary = localSummary();
-  const saved = [...items.values()].reduce((total, item) => item.result ? total + item.result.originalBytes - item.result.outputBytes : total, 0);
+  const saved = [...items.values()].reduce((total, item) => total + bytesSaved(item), 0);
   const counts: Array<[number, string]> = [
     [summary.running, "bezig"], [summary.queued, "wachtend"], [summary.completed, "klaar"],
     [summary.failed, "mislukt"], [summary.cancelled, "geannuleerd"]
@@ -392,7 +470,9 @@ function syncActions(summary = localSummary()): void {
   else if (ffmpegState === "checking") reason = "Even geduld…";
   else if (!ffmpegReady) reason = "Open Instellingen om het video-hulpmiddel te installeren.";
   else if (!summary.queued) reason = items.size ? "Geen wachtende bestanden." : "";
-  start.disabled = batchRunning || addingFiles || !ffmpegReady || summary.queued === 0;
+  const transcribeBlocked = currentMode() === "transcribe" ? whisperProblem() : null;
+  if (!reason && transcribeBlocked) reason = transcribeBlocked;
+  start.disabled = batchRunning || addingFiles || !ffmpegReady || summary.queued === 0 || Boolean(transcribeBlocked);
   const hint = $("start-hint");
   if (batchRunning) {
     hint.textContent = `${summary.running} bezig${summary.queued ? ` · ${summary.queued} in wachtrij` : ""}`;
@@ -414,14 +494,20 @@ function syncActions(summary = localSummary()): void {
 }
 
 function updateModeUi(): void {
-  const converting = currentMode() === "convert";
-  $("target-mb-field").classList.toggle("hidden", converting);
-  $("audio-field").classList.toggle("hidden", converting);
-  $("keep-audio-field").classList.toggle("hidden", converting);
+  const mode = currentMode();
+  const converting = mode === "convert";
+  const transcribing = mode === "transcribe";
+  $("target-mb-field").classList.toggle("hidden", mode !== "compress");
+  $("audio-field").classList.toggle("hidden", mode !== "compress");
+  $("keep-audio-field").classList.toggle("hidden", mode !== "compress");
   $("codec-field").classList.toggle("hidden", converting);
   $("convert-note").classList.add("hidden");
-  $("advanced-toggle").classList.toggle("hidden", converting);
+  $("advanced-toggle").classList.toggle("hidden", mode !== "compress");
+  $("language-field").classList.toggle("hidden", !transcribing);
+  $("model-field").classList.toggle("hidden", !transcribing);
   $("file-list").closest("table")?.classList.toggle("convert-mode", converting);
+  $("file-list").closest("table")?.classList.toggle("transcribe-mode", transcribing);
+  renderWhisperInline();
   syncActions();
   renderQueue();
 }
@@ -451,6 +537,8 @@ function savePreferences(): void {
   const theme = document.querySelector<HTMLInputElement>('input[name="theme"]:checked')?.value as ThemePreference | undefined;
   const preferences: Preferences = {
     mode: currentMode(),
+    transcriptLanguage: $<HTMLSelectElement>("transcript-language").value as TranscriptLanguage,
+    whisperModel: selectedWhisperModel(),
     targetMb: Number($<HTMLInputElement>("target-mb").value) || 50,
     concurrency: readConcurrency(),
     audioBitrate: $<HTMLSelectElement>("audio-bitrate").value,
@@ -485,7 +573,11 @@ function sanitizePreferences(raw: string | null): Preferences | null {
     const value = JSON.parse(raw) as Preferences;
     if (!value || typeof value !== "object") return null;
     const preferences: Preferences = {};
-    if (value.mode === "compress" || value.mode === "convert") preferences.mode = value.mode;
+    if (value.mode === "compress" || value.mode === "convert" || value.mode === "transcribe") preferences.mode = value.mode;
+    if (value.transcriptLanguage === "auto" || (typeof value.transcriptLanguage === "string" && value.transcriptLanguage in LANGUAGE_LABEL)) {
+      preferences.transcriptLanguage = value.transcriptLanguage;
+    }
+    if (value.whisperModel === "base" || value.whisperModel === "small" || value.whisperModel === "large-v3-turbo") preferences.whisperModel = value.whisperModel;
     if (typeof value.targetMb === "number" && Number.isFinite(value.targetMb) && value.targetMb > 0) preferences.targetMb = value.targetMb;
     if (typeof value.concurrency === "number" && Number.isFinite(value.concurrency)) {
       preferences.concurrency = Math.min(8, Math.max(0, Math.round(value.concurrency)));
@@ -559,7 +651,9 @@ function loadPreferences(): void {
       applyTheme("system");
       return;
     }
-    if (preferences.mode === "compress" || preferences.mode === "convert") {
+    setSelect("transcript-language", preferences.transcriptLanguage);
+    setSelect("whisper-model", preferences.whisperModel);
+    if (preferences.mode) {
       const input = document.querySelector<HTMLInputElement>(`input[name="processing-mode"][value="${preferences.mode}"]`);
       if (input) input.checked = true;
     }
@@ -628,7 +722,8 @@ function renderHistory(): void {
   for (const entry of historyEntries) {
     const tr = document.createElement("tr");
     const ratio = entry.outputBytes != null && entry.originalBytes > 0 ? 1 - entry.outputBytes / entry.originalBytes : null;
-    const saving = ratio == null ? "—" : `${Math.abs(ratio * 100).toFixed(1)}% ${ratio >= 0 ? "kleiner" : "groter"}`;
+    const transcript = Boolean(entry.outputPath?.toLowerCase().endsWith(".txt"));
+    const saving = transcript ? "Transcript" : ratio == null ? "—" : `${Math.abs(ratio * 100).toFixed(1)}% ${ratio >= 0 ? "kleiner" : "groter"}`;
     const cell = (text: string, title?: string): HTMLTableCellElement => {
       const td = document.createElement("td");
       td.textContent = text;
@@ -661,7 +756,7 @@ function renderHistory(): void {
       const openBtn = document.createElement("button");
       openBtn.className = "btn text";
       openBtn.type = "button";
-      openBtn.textContent = "Afspelen";
+      openBtn.textContent = transcript ? "Openen" : "Afspelen";
       openBtn.onclick = () => { void getApi().openFile(entry.outputPath!).then((error) => { if (error) toast(error, "error"); }); };
       const revealBtn = document.createElement("button");
       revealBtn.className = "btn text";
@@ -703,7 +798,14 @@ function renderDetails(): void {
     rows.push(["Voortgang", `${Math.round(item.progress.percent)}%${item.progress.etaSeconds != null ? ` · ${formatEta(item.progress.etaSeconds)}` : ""}`]);
     if (item.progress.encoderLabel) rows.push(["Encoder", item.progress.encoderLabel]);
   }
-  if (item.result) {
+  if (item.result && isTranscript(item.result)) {
+    rows.push(["Resultaat", wordLabel(item.result.wordCount)]);
+    if (item.result.detectedLanguage) {
+      rows.push(["Taal", LANGUAGE_LABEL[item.result.detectedLanguage] ?? item.result.detectedLanguage.toUpperCase()]);
+    }
+    rows.push(["Opgeslagen als", item.result.outputPath]);
+    if (item.result.performance) rows.push(["Verwerkingstijd", formatDuration(item.result.performance.totalMs / 1000)]);
+  } else if (item.result) {
     rows.push(
       ["Resultaat", formatBytes(item.result.outputBytes)],
       ["Besparing", savingLabel(item.result).text],
@@ -770,6 +872,10 @@ function renderAbout(): void {
     ["Video-hulpmiddel", ffmpegStatusCache?.available ? "Klaar" : (ffmpegStatusCache?.message ?? "—")],
     ["FFmpeg-locatie", ffmpegStatusCache?.location ?? (ffmpegStatusCache?.available ? "Systeem" : "—")],
     ["Versnelling", hardwareSummary()],
+    ["Spraakherkenning", whisperStatusCache?.binary
+      ? ((Object.keys(WHISPER_MODEL_COPY) as WhisperModelId[]).filter((id) => whisperStatusCache?.models[id]).map((id) => WHISPER_MODEL_COPY[id].label).join(", ") || "Geen model")
+        + (whisperStatusCache.cuda && whisperStatusCache.nvidiaGpu ? " · NVIDIA" : "")
+      : "Niet geïnstalleerd"],
     ["Electron", appInfo?.electron ?? "—"],
     ["Sneltoetsen", "Ctrl+O bestanden · Ctrl+Enter start · Delete verwijderen · ↑/↓ kiezen"]
   ];
@@ -864,15 +970,17 @@ async function startBatch(): Promise<void> {
   batchRunning = true;
   lastBatchRuntime = null;
   renderQueue();
+  renderWhisperSettings();
   try {
     await getApi().startBatch(queued, readConcurrency());
   } finally {
     batchRunning = false;
     renderQueue();
+    renderWhisperSettings();
     const finished = queued.map((item) => items.get(item.id)).filter((item): item is BatchItem => Boolean(item));
     const done = finished.filter((item) => item.status === "completed");
     const failedCount = finished.filter((item) => item.status === "failed").length;
-    const saved = done.reduce((total, item) => total + (item.result ? item.result.originalBytes - item.result.outputBytes : 0), 0);
+    const saved = done.reduce((total, item) => total + bytesSaved(item), 0);
     const plural = (count: number) => `${count} bestand${count === 1 ? "" : "en"}`;
     const savedText = saved > 0 ? ` · ${formatBytes(saved)} bespaard` : "";
     if (failedCount) toast(`${plural(done.length)} klaar, ${failedCount} mislukt. Bekijk de wachtrij voor details.`, "error");
@@ -927,6 +1035,120 @@ function applyFfmpegStatus(status: FfmpegStatus): void {
   syncActions();
   if (status.available) void reprobeQueued();
   if (currentPage === "about") renderAbout();
+}
+
+function renderWhisperInline(): void {
+  const box = $("whisper-inline");
+  const problem = whisperProblem();
+  const visible = currentMode() === "transcribe" && (problem !== null || whisperInstalling);
+  box.classList.toggle("hidden", !visible);
+  if (!visible) return;
+  const model = selectedWhisperModel();
+  const button = $<HTMLButtonElement>("whisper-inline-install");
+  const checking = !whisperStatusCache || whisperStatusCache.state === "checking";
+  $("whisper-inline-text").textContent = whisperInstalling
+    ? "Spraakherkenning wordt gedownload. Dit hoeft maar één keer."
+    : checking
+      ? "Spraakherkenning wordt gecontroleerd…"
+      : `Transcriberen gebeurt op deze computer. Daarvoor is eenmalig een download van ongeveer ${whisperDownloadMegabytes(model, inlineWantsCuda())} MB nodig.`;
+  button.classList.toggle("hidden", whisperInstalling || checking);
+  $("whisper-inline-cuda-field").classList.toggle("hidden", whisperInstalling || checking || !cudaOffered());
+  button.textContent = whisperStatusCache?.binary
+    ? `Model "${WHISPER_MODEL_COPY[model].label}" downloaden`
+    : "Spraakherkenning installeren";
+  $("whisper-inline-progress-wrap").classList.toggle("hidden", !whisperInstalling);
+}
+
+function renderWhisperSettings(): void {
+  const status = whisperStatusCache;
+  const panel = $("whisper-panel");
+  panel.classList.remove("is-ok", "is-bad", "is-wait");
+  const model = selectedWhisperModel();
+  if (!status || status.state === "checking") {
+    panel.classList.add("is-wait");
+    $("whisper-status").textContent = "Bezig met zoeken…";
+  } else if (status.binary && Object.values(status.models).some(Boolean)) {
+    panel.classList.add("is-ok");
+    $("whisper-status").textContent = "Klaar voor gebruik.";
+  } else {
+    panel.classList.add("is-bad");
+    $("whisper-status").textContent = status.state === "error" ? status.message : "Niet geïnstalleerd.";
+  }
+  const pairs: Array<[string, string]> = (Object.keys(WHISPER_MODEL_COPY) as WhisperModelId[]).map((id) => [
+    `${WHISPER_MODEL_COPY[id].label} (${WHISPER_MODEL_COPY[id].megabytes} MB)`,
+    status?.models[id] ? "Gedownload" : "Niet gedownload"
+  ]);
+  if (status && status.state !== "checking") {
+    pairs.unshift(["Versnelling", status.cuda && status.nvidiaGpu
+      ? `${status.nvidiaGpu} (NVIDIA)`
+      : status.nvidiaGpu
+        ? `Processor · ${status.nvidiaGpu} gevonden, NVIDIA-versie niet geïnstalleerd`
+        : "Processor (geen NVIDIA-videokaart gevonden)"]);
+  }
+  const rows = pairs.flatMap(([dt, dd]) => {
+    const term = document.createElement("dt");
+    term.textContent = dt;
+    const def = document.createElement("dd");
+    def.textContent = dd;
+    return [term, def];
+  });
+  $("whisper-models").replaceChildren(...rows);
+  const button = $<HTMLButtonElement>("whisper-install-button");
+  const ready = Boolean(status?.binary && status.models[model]);
+  button.disabled = whisperInstalling || batchRunning || !status || status.state === "checking" || ready;
+  button.textContent = ready
+    ? `"${WHISPER_MODEL_COPY[model].label}" is geïnstalleerd`
+    : `"${WHISPER_MODEL_COPY[model].label}" installeren (${whisperDownloadMegabytes(model)} MB)`;
+  $("whisper-install").classList.toggle("hidden", !whisperInstalling);
+  const cudaButton = $<HTMLButtonElement>("whisper-cuda-button");
+  // Offered once the basics work; before that the converter's first-install checkbox covers it.
+  const offerCuda = cudaOffered() && Boolean(status?.binary);
+  cudaButton.classList.toggle("hidden", !offerCuda);
+  $("whisper-cuda-note").classList.toggle("hidden", !cudaOffered());
+  cudaButton.disabled = whisperInstalling || batchRunning;
+  cudaButton.textContent = `NVIDIA-versnelling installeren (${WHISPER_CUDA_MEGABYTES} MB)`;
+}
+
+function applyWhisperStatus(status: WhisperStatus): void {
+  whisperStatusCache = status;
+  renderWhisperInline();
+  renderWhisperSettings();
+  syncActions();
+  if (currentPage === "about") renderAbout();
+}
+
+function setWhisperInstallProgress(percent: number): void {
+  const width = `${Math.max(0, Math.min(100, percent))}%`;
+  $("whisper-inline-progress").style.width = width;
+  $("whisper-install-progress").style.width = width;
+  $("whisper-inline-text").textContent = `Spraakherkenning wordt gedownload… ${Math.round(percent)}%`;
+}
+
+function installWhisper(withCuda: boolean): void {
+  if (whisperInstalling) return;
+  if (batchRunning) {
+    toast("Wacht tot de verwerking klaar is.", "error");
+    return;
+  }
+  const model = selectedWhisperModel();
+  whisperInstalling = true;
+  setWhisperInstallProgress(0);
+  renderWhisperInline();
+  renderWhisperSettings();
+  syncActions();
+  void getApi().installWhisper(model, withCuda).then((status) => {
+    toast(withCuda && status.cuda
+      ? `Spraakherkenning "${WHISPER_MODEL_COPY[model].label}" is klaar, met NVIDIA-versnelling.`
+      : `Spraakherkenning "${WHISPER_MODEL_COPY[model].label}" is klaar.`, "ok");
+    whisperInstalling = false;
+    applyWhisperStatus(status);
+  }).catch((error: Error) => {
+    whisperInstalling = false;
+    toast(error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""), "error");
+    renderWhisperInline();
+    renderWhisperSettings();
+    syncActions();
+  });
 }
 
 function applyCodecAvailability(status: FfmpegStatus): void {
@@ -1132,6 +1354,8 @@ getApi().onFfmpegInstallProgress((percent) => {
   $("ffmpeg-install-progress").style.width = `${Math.max(0, Math.min(100, percent))}%`;
 });
 getApi().onUpdateStatus(applyUpdateState);
+getApi().onWhisperStatus(applyWhisperStatus);
+getApi().onWhisperInstallProgress(setWhisperInstallProgress);
 
 document.querySelectorAll<HTMLButtonElement>(".nav-item").forEach((button) => {
   button.onclick = () => navigate((button.dataset.page as PageId) || "converter");
@@ -1160,6 +1384,18 @@ for (const id of ["target-mb", "audio-bitrate", "video-codec", "encoder-preferen
   });
 }
 $("advanced-toggle").addEventListener("toggle", () => savePreferences());
+for (const id of ["transcript-language", "whisper-model"]) {
+  $(id).addEventListener("change", () => {
+    savePreferences();
+    renderWhisperInline();
+    renderWhisperSettings();
+    renderQueue();
+  });
+}
+$("whisper-inline-install").onclick = () => installWhisper(inlineWantsCuda());
+$("whisper-install-button").onclick = () => installWhisper(false);
+$("whisper-cuda-button").onclick = () => installWhisper(true);
+$("whisper-inline-cuda").addEventListener("change", renderWhisperInline);
 
 for (const id of ["settings-target-mb", "settings-audio", "settings-codec", "settings-encoder", "settings-preset", "settings-concurrency", "settings-resolution", "settings-framerate", "settings-keep-audio"]) {
   $(id).addEventListener("change", () => {
@@ -1438,6 +1674,7 @@ void getApi().ffmpegStatus().then(applyFfmpegStatus).catch((error: Error) => {
   $("ffmpeg-status").textContent = `Controle mislukt: ${error.message}`;
 });
 void getApi().getUpdateStatus().then(applyUpdateState).catch(() => undefined);
+void getApi().whisperStatus().then(applyWhisperStatus).catch(() => undefined);
 
 window.setInterval(() => {
   if (ffmpegState === "checking") void getApi().ffmpegStatus().then(applyFfmpegStatus).catch(() => undefined);

@@ -1,5 +1,9 @@
 export type EncoderPreference = "auto" | "cpu" | "nvidia" | "intel" | "amd";
 export type SpeedPreset = "ultrafast" | "veryfast" | "faster" | "fast" | "medium" | "slow";
+export type ProcessingMode = "compress" | "convert" | "transcribe";
+export type WhisperModelId = "base" | "small" | "large-v3-turbo";
+/** Whisper language code, or "auto" to let the model detect it. */
+export type TranscriptLanguage = "auto" | "nl" | "en" | "fr" | "de" | "es";
 
 export interface VideoMetadata {
   size: number;
@@ -14,7 +18,7 @@ export interface VideoMetadata {
 }
 
 export interface CompressionSettings {
-  mode: "compress" | "convert";
+  mode: ProcessingMode;
   targetMb: number;
   videoCodec: "h264" | "h265";
   audioBitrateKbps: number;
@@ -24,6 +28,10 @@ export interface CompressionSettings {
   keepAudio: boolean;
   /** Hardware preference; defaults to auto when omitted (older clients). */
   encoderPreference?: EncoderPreference;
+  /** Transcribe mode only; defaults to auto-detect. */
+  transcriptLanguage?: TranscriptLanguage;
+  /** Transcribe mode only; defaults to "small". */
+  whisperModel?: WhisperModelId;
 }
 
 export interface CompressionProgress {
@@ -60,6 +68,10 @@ export interface CompressionResult {
   settings: CompressionSettings;
   metadata: VideoMetadata;
   performance?: EncodingPerformance;
+  /** Transcribe mode: words in the written .txt. */
+  wordCount?: number;
+  /** Transcribe mode: language used or detected by Whisper (e.g. "nl"). */
+  detectedLanguage?: string;
 }
 
 export type BatchItemStatus = "queued" | "running" | "completed" | "failed" | "cancelled";

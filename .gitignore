@@ -8,6 +8,7 @@ Thumbs.db
 .video-compressor/
 ffmpeg/
 ffmpeg.json
+whisper/
 *.exe
 *.blockmap
 !build/icon.ico
