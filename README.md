@@ -24,7 +24,7 @@ npm run dist
 
 `npm run dist` maakt een schone Windows NSIS-installer in de map `release`, bijvoorbeeld `Video-Compressor-1.3.0-Setup.exe`. De installer toont het versienummer in het installatieprogramma en onder **Apps en onderdelen** als `Video Compressor 1.3.0`. Bij deïnstallatie verdwijnen programma (inclusief lokaal gedownloade FFmpeg), snelkoppelingen en registervermeldingen. Bij een **update** blijven snelkoppelingen en gebruikersinstellingen behouden.
 
-De installer gebruikt het icoon uit `build/icon.ico` (bron: `assets/icon.svg`). FFmpeg wordt niet meegebundeld; bij automatische installatie belandt het rechtstreeks in de app-map (naast `VideoCompressor.exe`, of in de projectmap tijdens ontwikkeling) als `ffmpeg/` + `ffmpeg.json`.
+De installer gebruikt het icoon uit `build/icon.ico` (bron: `assets/icon.svg`). FFmpeg wordt niet meegebundeld; bij automatische installatie belandt het in de gebruikersmap van de app (`%APPDATA%\video-compressor`) als `ffmpeg\` + `ffmpeg.json`, net als de spraakherkenning in `whisper\`. Die map blijft bij updates staan; een echte deïnstallatie ruimt ze op. Versies tot en met 1.4.2 zetten deze bestanden naast `VideoCompressor.exe`, waar een update ze wiste; de installer en de app verhuizen een oude kopie automatisch.
 
 De applicatie gebruikt FFmpeg met H.264/H.265 en AAC. CPU-encoding doet two-pass; hardware-encoders doen single-pass met retries tot de limiet. Auto kiest bij voorkeur NVENC (kwaliteit + snelheid); AMD AMF blijft handmatig beschikbaar. Paralleliteit kan handmatig (1–8) of automatisch. Originele bestanden worden nooit overschreven. Orphaned tijdelijke `vc-work-*`-mappen worden bij start opgeruimd.
 

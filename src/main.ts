@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from "electron";
-import { existsSync, renameSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { BatchManager } from "./core/batch-manager";
 import { computeAdaptiveConcurrency, maxPixelsInBatch } from "./core/concurrency";
@@ -12,6 +12,7 @@ import { FfmpegProvider } from "./core/ffmpeg-provider";
 import { AppUpdater } from "./core/updater";
 import { isWhisperModelId, WhisperProvider, WhisperRuntime } from "./core/whisper-provider";
 import { MAX_TERMS_LENGTH } from "./core/terms";
+import { migrateFfmpegStorage, migrateFolder } from "./core/storage-migration";
 
 type ThemeSource = "system" | "light" | "dark";
 
@@ -71,24 +72,16 @@ function ensureWindowsShortcuts(): void {
 }
 
 /**
- * Speech recognition lives in userData, not next to the .exe: the NSIS update replaces the whole
- * install folder, which deleted whisper/ (up to 1.9 GB) on every update in 1.4.0-1.4.1.
+ * Downloads (FFmpeg, speech recognition) live in userData, not next to the .exe: an NSIS update
+ * replaces the whole install folder, which deleted them on every update up to 1.4.2.
  * userData survives updates and is removed by a real uninstall (installer.nsh).
  */
+function ffmpegRoot(): string {
+  return migrateFfmpegStorage(appDirectory(), app.getPath("userData"));
+}
+
 function whisperDirectory(): string {
-  const target = join(app.getPath("userData"), "whisper");
-  const legacy = join(appDirectory(), "whisper");
-  if (!existsSync(target) && existsSync(legacy)) {
-    try {
-      renameSync(legacy, target);
-      console.log(`[Whisper] Verhuisd van ${legacy} naar ${target}`);
-    } catch (error) {
-      // Different drive or locked: keep using the old place rather than downloading again.
-      console.warn(`[Whisper] Kon ${legacy} niet verhuizen; die map blijft in gebruik.`, error);
-      return legacy;
-    }
-  }
-  return target;
+  return migrateFolder(join(appDirectory(), "whisper"), join(app.getPath("userData"), "whisper"));
 }
 
 let activeBatch: BatchManager | null = null;
@@ -198,7 +191,7 @@ app.whenReady().then(() => {
       console.log(`[TempCleanup] scanned=${staleWork.scanned} removed=${staleWork.removed.length} failed=${staleWork.failed.length}`);
     }
   });
-  const provider = new FfmpegProvider(join(process.resourcesPath, "ffmpeg"), appDirectory());
+  const provider = new FfmpegProvider(join(process.resourcesPath, "ffmpeg"), ffmpegRoot());
   const updater = new AppUpdater();
   const whisperProvider = new WhisperProvider(whisperDirectory());
   const sendWhisperStatus = () => {
