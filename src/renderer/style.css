@@ -261,6 +261,8 @@ input[type="number"]:focus, select:focus { border-color: var(--accent); }
 .mode-card small, .choice-card small { display: block; margin-top: 3px; color: var(--text-2); font-size: 11px; }
 .mode-grid .span-2 { grid-column: span 2; }
 .whisper-inline { margin: 4px 0 12px; display: grid; gap: 8px; }
+#transcript-terms { width: 100%; resize: vertical; min-height: 44px; font: inherit; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); color: var(--text); margin-top: 4px; }
+#transcript-terms:focus { outline: none; border-color: var(--accent); }
 .whisper-inline p { margin: 0; font-size: 12px; }
 .mode-card:has(input:checked), .choice-card:has(input:checked) {
   border-color: var(--accent);

@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from "electron";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, renameSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { BatchManager } from "./core/batch-manager";
 import { computeAdaptiveConcurrency, maxPixelsInBatch } from "./core/concurrency";
@@ -11,6 +11,7 @@ import { BatchItem, BatchRuntimeInfo } from "./shared/types";
 import { FfmpegProvider } from "./core/ffmpeg-provider";
 import { AppUpdater } from "./core/updater";
 import { isWhisperModelId, WhisperProvider, WhisperRuntime } from "./core/whisper-provider";
+import { MAX_TERMS_LENGTH } from "./core/terms";
 
 type ThemeSource = "system" | "light" | "dark";
 
@@ -69,6 +70,27 @@ function ensureWindowsShortcuts(): void {
   }
 }
 
+/**
+ * Speech recognition lives in userData, not next to the .exe: the NSIS update replaces the whole
+ * install folder, which deleted whisper/ (up to 1.9 GB) on every update in 1.4.0-1.4.1.
+ * userData survives updates and is removed by a real uninstall (installer.nsh).
+ */
+function whisperDirectory(): string {
+  const target = join(app.getPath("userData"), "whisper");
+  const legacy = join(appDirectory(), "whisper");
+  if (!existsSync(target) && existsSync(legacy)) {
+    try {
+      renameSync(legacy, target);
+      console.log(`[Whisper] Verhuisd van ${legacy} naar ${target}`);
+    } catch (error) {
+      // Different drive or locked: keep using the old place rather than downloading again.
+      console.warn(`[Whisper] Kon ${legacy} niet verhuizen; die map blijft in gebruik.`, error);
+      return legacy;
+    }
+  }
+  return target;
+}
+
 let activeBatch: BatchManager | null = null;
 let mainWindow: BrowserWindow | null = null;
 /** Per-item progress of the running batch, for the Windows taskbar. */
@@ -90,6 +112,8 @@ function validateBatchItem(item: BatchItem): void {
   if (item.settings.mode === "transcribe") {
     if (!isWhisperModelId(item.settings.whisperModel ?? "small")) throw new Error("Ongeldig spraakmodel.");
     if (!["auto", "nl", "en", "fr", "de", "es"].includes(item.settings.transcriptLanguage ?? "auto")) throw new Error("Ongeldige taal.");
+    const terms = item.settings.transcriptTerms;
+    if (terms !== undefined && (typeof terms !== "string" || terms.length > MAX_TERMS_LENGTH)) throw new Error("De lijst met vaktermen is te lang.");
   }
   if (item.settings.mode === "compress" && (!Number.isFinite(item.settings.targetMb) || item.settings.targetMb <= 0)) throw new Error("Doelgrootte moet groter zijn dan 0 MB.");
   if (!["h264", "h265"].includes(item.settings.videoCodec)) throw new Error("Ongeldige compressie-instellingen.");
@@ -176,7 +200,7 @@ app.whenReady().then(() => {
   });
   const provider = new FfmpegProvider(join(process.resourcesPath, "ffmpeg"), appDirectory());
   const updater = new AppUpdater();
-  const whisperProvider = new WhisperProvider(join(appDirectory(), "whisper"));
+  const whisperProvider = new WhisperProvider(whisperDirectory());
   const sendWhisperStatus = () => {
     if (!window.isDestroyed()) window.webContents.send("whisper-status", whisperProvider.getStatus());
   };

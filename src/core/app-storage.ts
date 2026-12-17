@@ -4,6 +4,7 @@ export interface StoredPreferences {
   mode?: "compress" | "convert" | "transcribe";
   transcriptLanguage?: string;
   whisperModel?: string;
+  transcriptTerms?: string;
   targetMb?: number;
   concurrency?: number;
   audioBitrate?: string;
@@ -47,6 +48,7 @@ export function parsePreferencesJson(raw: string | null): StoredPreferences | nu
     if (value.mode === "compress" || value.mode === "convert" || value.mode === "transcribe") preferences.mode = value.mode;
     if (typeof value.transcriptLanguage === "string" && LANGUAGES.has(value.transcriptLanguage)) preferences.transcriptLanguage = value.transcriptLanguage;
     if (typeof value.whisperModel === "string" && WHISPER_MODELS.has(value.whisperModel)) preferences.whisperModel = value.whisperModel;
+    if (typeof value.transcriptTerms === "string") preferences.transcriptTerms = value.transcriptTerms.slice(0, 1000);
     if (typeof value.targetMb === "number" && Number.isFinite(value.targetMb) && value.targetMb > 0) {
       preferences.targetMb = value.targetMb;
     }

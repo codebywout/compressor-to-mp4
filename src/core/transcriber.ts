@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OutputPathAllocator } from "./output-paths";
 import { ManagedProcess } from "./process";
+import { applyTerms } from "./terms";
 import { WhisperRuntime } from "./whisper-provider";
 import { CompressionProgress, CompressionResult, CompressionSettings, VideoMetadata } from "../shared/types";
 
@@ -156,8 +157,9 @@ export class Transcriber {
 
       const rawPath = `${outputBase}.txt`;
       if (!existsSync(rawPath)) throw new Error("Whisper heeft geen tekstbestand gemaakt.");
-      const text = cleanTranscript(readFileSync(rawPath, "utf8"));
-      if (!text) throw new Error("Er is geen spraak herkend in dit bestand.");
+      const cleaned = cleanTranscript(readFileSync(rawPath, "utf8"));
+      if (!cleaned) throw new Error("Er is geen spraak herkend in dit bestand.");
+      const { text, replacements: termCorrections } = applyTerms(cleaned, settings.transcriptTerms);
 
       emit({ status: "encoding", percent: 99, speed: "", etaSeconds: null, bitrate: "", message: "Tekst wordt naast het bronbestand opgeslagen" });
       reservedPath = allocator.ensureStillAvailable(reservedPath, inputPath, options.outputDirectory, ".txt");
@@ -175,6 +177,7 @@ export class Transcriber {
         metadata,
         wordCount: countWords(text),
         detectedLanguage: language === "auto" ? parseDetectedLanguage(log) ?? undefined : language,
+        termCorrections,
         performance: {
           encoderId: "whisper-cpp",
           encoderLabel: label,

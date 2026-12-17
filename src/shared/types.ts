@@ -32,6 +32,8 @@ export interface CompressionSettings {
   transcriptLanguage?: TranscriptLanguage;
   /** Transcribe mode only; defaults to "small". */
   whisperModel?: WhisperModelId;
+  /** Transcribe mode only: jargon to correct mis-heard words to, comma separated. */
+  transcriptTerms?: string;
 }
 
 export interface CompressionProgress {
@@ -72,6 +74,8 @@ export interface CompressionResult {
   wordCount?: number;
   /** Transcribe mode: language used or detected by Whisper (e.g. "nl"). */
   detectedLanguage?: string;
+  /** Transcribe mode: words corrected to one of the user's terms. */
+  termCorrections?: number;
 }
 
 export type BatchItemStatus = "queued" | "running" | "completed" | "failed" | "cancelled";

@@ -2,6 +2,17 @@
 ; FFmpeg wordt in $INSTDIR gezet; die map wist electron-builder al.
 ; Electron-caches in AppData worden hier extra opgeruimd.
 
+; 1.4.0-1.4.1 kept speech recognition (whisper/, up to 1.9 GB) inside $INSTDIR, which an update
+; wipes. Move it to the app's AppData folder before the old version is removed; the app itself
+; now stores it there. Best effort: if the move fails, the app offers the download again.
+!macro customInit
+  ${If} ${FileExists} "$INSTDIR\whisper\*.*"
+  ${AndIfNot} ${FileExists} "$APPDATA\${APP_PACKAGE_NAME}\whisper\*.*"
+    CreateDirectory "$APPDATA\${APP_PACKAGE_NAME}"
+    Rename "$INSTDIR\whisper" "$APPDATA\${APP_PACKAGE_NAME}\whisper"
+  ${EndIf}
+!macroend
+
 !macro customUnInstall
   ; Alleen bij echte uninstall: AppData opruimen.
   ; Bij auto-update (${isUpdated}) GEEN snelkoppelingen of data wissen —
