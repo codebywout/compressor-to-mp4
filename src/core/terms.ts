@@ -7,7 +7,8 @@
  * (measured: ~250 words lost on a 102-minute lecture) and brings back repetition loops.
  */
 
-export const MAX_TERMS_LENGTH = 1000;
+/** About 400 terms; a list from NotebookLM or a course glossary fits. */
+export const MAX_TERMS_LENGTH = 5000;
 
 export interface TermCorrection {
   text: string;
@@ -25,13 +26,21 @@ interface Term {
   isName: boolean;
 }
 
-/** Split the user's list on commas, semicolons or new lines; drop empties and duplicates. */
+/**
+ * Split the user's list on commas, semicolons or new lines; drop empties and duplicates.
+ * Lists pasted from NotebookLM or a document may carry bullets, numbers or quotes: those go.
+ */
 export function parseTerms(raw: string | undefined | null): string[] {
   if (!raw) return [];
   const seen = new Set<string>();
   const terms: string[] = [];
   for (const part of raw.slice(0, MAX_TERMS_LENGTH).split(/[,;\n\r]+/)) {
-    const term = part.trim().replace(/\s+/g, " ");
+    const term = part
+      .replace(/^\s*(?:[-*•–·]+|\d+[.)]|[a-z][.)](?=\s))\s*/u, "")
+      .trim()
+      .replace(/^["'“”‘’`*_]+|["'“”‘’`*_.:]+$/gu, "")
+      .trim()
+      .replace(/\s+/g, " ");
     const key = normalize(term);
     if (key.length < 3 || seen.has(key)) continue;
     seen.add(key);
@@ -160,6 +169,14 @@ export function applyTerms(text: string, rawTerms: string[] | string | undefined
   if (!terms.length) return { text, replacements: 0 };
   // Words that already are a term are never rewritten into another term.
   const exact = new Set(terms.map((term) => term.key));
+  // Every match needs the same first letter (closeTo), so only those terms are tried per word.
+  // This keeps long lists fast; the order within a letter stays longest first.
+  const byLetter = new Map<string, Term[]>();
+  for (const term of terms) {
+    const bucket = byLetter.get(term.key[0]) ?? [];
+    bucket.push(term);
+    byLetter.set(term.key[0], bucket);
+  }
   let replacements = 0;
   const lines = text.split("\n").map((line) => {
     const words = line.split(" ");
@@ -167,7 +184,10 @@ export function applyTerms(text: string, rawTerms: string[] | string | undefined
     let i = 0;
     while (i < words.length) {
       let done = false;
-      for (const term of terms) {
+      // A word without letters of its own ("—") may still start a joined group: then try all.
+      const first = normalize(splitToken(words[i]).core)[0];
+      const candidates = first === undefined ? terms : byLetter.get(first) ?? [];
+      for (const term of candidates) {
         // A spoken term can come out as more or fewer words: "nut functie", "policyiteration".
         // One word first: joining with the next word is only for terms Whisper split up.
         const spans = term.words > 1 ? [term.words, term.words + 1, term.words - 1] : [1, 2];

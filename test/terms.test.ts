@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyTerms, editDistance, parseTerms } from "../src/core/terms";
+import { applyTerms, editDistance, MAX_TERMS_LENGTH, parseTerms } from "../src/core/terms";
 
 const AI = "nutsfunctie, Bellman, Bellman-vergelijking, value iteration, policy iteration, policy loss";
 
@@ -37,4 +37,24 @@ test("leaves real, different words alone", () => {
   assert.deepEqual(applyTerms(ethics, "deugdethiek, utilitarisme, policy loss, Bellman"), { text: ethics, replacements: 0 });
   // No terms: text unchanged.
   assert.deepEqual(applyTerms("Belman", ""), { text: "Belman", replacements: 0 });
+});
+
+test("reads lists pasted from NotebookLM or a document: bullets, numbers, quotes, lines", () => {
+  assert.deepEqual(parseTerms("- Bellman\n* nutsfunctie\n• policy iteration\n1. deugdethiek\n2) \"utilitarisme\"\n**Q-learning**\na) Markov-keten."), [
+    "Bellman", "nutsfunctie", "policy iteration", "deugdethiek", "utilitarisme", "Q-learning", "Markov-keten"
+  ]);
+  // A term that only looks like a list letter is kept.
+  assert.deepEqual(parseTerms("a priori, e-learning"), ["a priori", "e-learning"]);
+});
+
+test("takes up to 5000 characters, so a long glossary fits", () => {
+  const list = Array.from({ length: 400 }, (_, i) => `vakterm${String(i).padStart(3, "0")}`).join(", ");
+  assert.ok(list.length <= MAX_TERMS_LENGTH);
+  assert.equal(parseTerms(list).length, 400);
+});
+
+test("only terms with the same first letter are tried, with the same result", () => {
+  const terms = ["Bellman", "nutsfunctie", "policy iteration", "baseline", "beloningsfunctie", "Belgrado"];
+  const text = "De Belman-vergelijking en de Nudge-functie.\n— nutsfuncties, policy iteratie en de beloningsfunctie.";
+  assert.equal(applyTerms(text, terms).text, "De Bellman-vergelijking en de nutsfunctie.\n— nutsfuncties, policy iteratie en de beloningsfunctie.");
 });

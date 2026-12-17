@@ -15,6 +15,8 @@ type ThemePreference = "system" | "light" | "dark";
 /** Same rules as src/core/app-storage.ts (tested there). */
 interface TermList { name: string; terms: string }
 const MAX_TERM_LISTS = 30;
+/** Same as MAX_TERMS_LENGTH in src/core/terms.ts. */
+const MAX_TERMS_LENGTH = 5000;
 const MAX_TERM_LIST_NAME = 40;
 const MIGRATED_TERM_LIST = "Mijn vaktermen";
 
@@ -27,7 +29,7 @@ function sanitizeTermLists(value: unknown): TermList[] {
     const name = entry.name.replace(/\s+/g, " ").trim().slice(0, MAX_TERM_LIST_NAME);
     if (!name || seen.has(name.toLowerCase())) continue;
     seen.add(name.toLowerCase());
-    lists.push({ name, terms: entry.terms.slice(0, 1000) });
+    lists.push({ name, terms: entry.terms.slice(0, MAX_TERMS_LENGTH) });
     if (lists.length >= MAX_TERM_LISTS) break;
   }
   return lists;
@@ -36,7 +38,7 @@ function sanitizeTermLists(value: unknown): TermList[] {
 function readTermLists(value: { termLists?: unknown; activeTermList?: unknown; transcriptTerms?: unknown }): { lists: TermList[]; active: string } {
   let lists = sanitizeTermLists(value.termLists);
   if (value.termLists === undefined && typeof value.transcriptTerms === "string" && value.transcriptTerms.trim()) {
-    lists = [{ name: MIGRATED_TERM_LIST, terms: value.transcriptTerms.slice(0, 1000) }];
+    lists = [{ name: MIGRATED_TERM_LIST, terms: value.transcriptTerms.slice(0, MAX_TERMS_LENGTH) }];
     return { lists, active: MIGRATED_TERM_LIST };
   }
   const active = typeof value.activeTermList === "string" && lists.some((list) => list.name === value.activeTermList) ? value.activeTermList : "";
@@ -71,12 +73,28 @@ function renderTermLists(): void {
   $("transcript-terms").classList.toggle("hidden", !list);
   $("term-list-delete").classList.toggle("hidden", !list);
   if (list) $<HTMLTextAreaElement>("transcript-terms").value = list.terms;
+  renderTermCount();
+}
+
+/** "42 termen", so a cut-off paste does not go unnoticed. Counted like parseTerms, roughly. */
+function renderTermCount(): void {
+  const list = activeTerms();
+  const counter = $("term-count");
+  counter.classList.toggle("hidden", !list || !$("term-list-new").classList.contains("hidden"));
+  if (!list) return;
+  const count = new Set(list.terms.split(/[,;\n\r]+/).map((term) => term.trim().toLowerCase()).filter((term) => term.length >= 3)).size;
+  const full = list.terms.length >= MAX_TERMS_LENGTH;
+  counter.textContent = full
+    ? `${count} termen · de lijst is vol (${MAX_TERMS_LENGTH.toLocaleString("nl-BE")} tekens); wat erna kwam, is weggelaten`
+    : `${count} ${count === 1 ? "term" : "termen"}`;
+  counter.classList.toggle("warn", full);
 }
 
 function showNewTermList(show: boolean): void {
   $("term-list-new").classList.toggle("hidden", !show);
   $("term-list-row").classList.toggle("hidden", show);
   $("transcript-terms").classList.toggle("hidden", show || !activeTerms());
+  renderTermCount();
   if (show) {
     const input = $<HTMLInputElement>("term-list-name");
     input.value = "";
@@ -1519,7 +1537,8 @@ $("advanced-toggle").addEventListener("toggle", () => savePreferences());
 $("transcript-terms").addEventListener("input", () => {
   const list = activeTerms();
   if (!list) return;
-  list.terms = $<HTMLTextAreaElement>("transcript-terms").value.slice(0, 1000);
+  list.terms = $<HTMLTextAreaElement>("transcript-terms").value.slice(0, MAX_TERMS_LENGTH);
+  renderTermCount();
   savePreferences();
 });
 $("term-list").addEventListener("change", () => {

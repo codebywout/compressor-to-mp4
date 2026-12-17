@@ -107,12 +107,12 @@ test("keeps valid course lists and only a chosen list that exists", () => {
       { name: "", terms: "zonder naam" },
       { name: "AI", terms: 5 },
       null,
-      { name: "x".repeat(60), terms: "t".repeat(1200) }
+      { name: "x".repeat(60), terms: "t".repeat(6000) }
     ],
     activeTermList: "Statistiek"
   });
   assert.deepEqual(lists.map((list) => list.name), ["Ethiek", "x".repeat(40)]);
-  assert.equal(lists[1].terms.length, 1000);
+  assert.equal(lists[1].terms.length, 5000);
   assert.equal(active, "");
   assert.equal(readTermLists({ termLists: [{ name: "AI", terms: "" }], activeTermList: "AI" }).active, "AI");
   assert.equal(sanitizeTermLists(Array.from({ length: 50 }, (_, i) => ({ name: `Vak ${i}`, terms: "" }))).length, 30);

@@ -1,3 +1,4 @@
+import { MAX_TERMS_LENGTH } from "./terms";
 export type ThemePreference = "system" | "light" | "dark";
 
 export interface StoredPreferences {
@@ -63,7 +64,7 @@ export function sanitizeTermLists(value: unknown): TermList[] {
     const name = entry.name.replace(/\s+/g, " ").trim().slice(0, MAX_TERM_LIST_NAME);
     if (!name || seen.has(name.toLowerCase())) continue;
     seen.add(name.toLowerCase());
-    lists.push({ name, terms: entry.terms.slice(0, 1000) });
+    lists.push({ name, terms: entry.terms.slice(0, MAX_TERMS_LENGTH) });
     if (lists.length >= MAX_TERM_LISTS) break;
   }
   return lists;
@@ -76,7 +77,7 @@ export function sanitizeTermLists(value: unknown): TermList[] {
 export function readTermLists(value: { termLists?: unknown; activeTermList?: unknown; transcriptTerms?: unknown }): { lists: TermList[]; active: string } {
   let lists = sanitizeTermLists(value.termLists);
   if (value.termLists === undefined && typeof value.transcriptTerms === "string" && value.transcriptTerms.trim()) {
-    lists = [{ name: MIGRATED_TERM_LIST, terms: value.transcriptTerms.slice(0, 1000) }];
+    lists = [{ name: MIGRATED_TERM_LIST, terms: value.transcriptTerms.slice(0, MAX_TERMS_LENGTH) }];
     return { lists, active: MIGRATED_TERM_LIST };
   }
   const active = typeof value.activeTermList === "string" && lists.some((list) => list.name === value.activeTermList) ? value.activeTermList : "";
@@ -92,7 +93,7 @@ export function parsePreferencesJson(raw: string | null): StoredPreferences | nu
     if (value.mode === "compress" || value.mode === "convert" || value.mode === "transcribe") preferences.mode = value.mode;
     if (typeof value.transcriptLanguage === "string" && LANGUAGES.has(value.transcriptLanguage)) preferences.transcriptLanguage = value.transcriptLanguage;
     if (typeof value.whisperModel === "string" && WHISPER_MODELS.has(value.whisperModel)) preferences.whisperModel = value.whisperModel;
-    if (typeof value.transcriptTerms === "string") preferences.transcriptTerms = value.transcriptTerms.slice(0, 1000);
+    if (typeof value.transcriptTerms === "string") preferences.transcriptTerms = value.transcriptTerms.slice(0, MAX_TERMS_LENGTH);
     if (typeof value.transcriptSubtitles === "boolean") preferences.transcriptSubtitles = value.transcriptSubtitles;
     const { lists, active } = readTermLists(value);
     if (lists.length) preferences.termLists = lists;

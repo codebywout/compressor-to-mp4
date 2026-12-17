@@ -569,3 +569,6 @@ input[type="number"]:focus, input[type="text"]:focus, select:focus { border-colo
 .terms-row select, .terms-row input { flex: 1; min-width: 0; }
 .terms-row .btn.icon { flex: none; }
 .terms-field > label { display: block; }
+.term-count { font-size: 11px; }
+.term-count.warn { color: var(--danger); }
+#transcript-terms { max-height: 220px; }
