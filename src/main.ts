@@ -107,6 +107,8 @@ function validateBatchItem(item: BatchItem): void {
     if (!["auto", "nl", "en", "fr", "de", "es"].includes(item.settings.transcriptLanguage ?? "auto")) throw new Error("Ongeldige taal.");
     const terms = item.settings.transcriptTerms;
     if (terms !== undefined && (typeof terms !== "string" || terms.length > MAX_TERMS_LENGTH)) throw new Error("De lijst met vaktermen is te lang.");
+    const termList = item.settings.transcriptTermList;
+    if (termList !== undefined && (typeof termList !== "string" || termList.length > 40)) throw new Error("Ongeldige naam van de vaktermenlijst.");
     const subtitles = item.settings.transcriptSubtitles;
     if (subtitles !== undefined && typeof subtitles !== "boolean") throw new Error("Ongeldige ondertitelkeuze.");
   }

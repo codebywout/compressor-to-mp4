@@ -236,7 +236,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .form-grid label, .form-grid .check { display: flex; flex-direction: column; gap: 5px; color: var(--text-2); font-size: 12px; font-weight: 600; }
 .form-grid .check { flex-direction: row; align-items: center; color: var(--text); font-weight: 550; }
 .span-2 { grid-column: 1 / -1; }
-input[type="number"], select {
+input[type="number"], input[type="text"], select {
   width: 100%;
   border: 1px solid var(--border-strong);
   border-radius: 4px;
@@ -244,7 +244,7 @@ input[type="number"], select {
   color: var(--text);
   padding: 8px 10px;
 }
-input[type="number"]:focus, select:focus { border-color: var(--accent); }
+input[type="number"]:focus, input[type="text"]:focus, select:focus { border-color: var(--accent); }
 .mode-grid, .theme-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
 .theme-grid { grid-template-columns: repeat(3, 1fr); }
 .mode-card, .choice-card {
@@ -261,7 +261,7 @@ input[type="number"]:focus, select:focus { border-color: var(--accent); }
 .mode-card small, .choice-card small { display: block; margin-top: 3px; color: var(--text-2); font-size: 11px; }
 .mode-grid .span-2 { grid-column: span 2; }
 .whisper-inline { margin: 4px 0 12px; display: grid; gap: 8px; }
-#transcript-terms { width: 100%; resize: vertical; min-height: 44px; font: inherit; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); color: var(--text); margin-top: 4px; }
+#transcript-terms { width: 100%; resize: vertical; min-height: 44px; font: inherit; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); color: var(--text); }
 #transcript-terms:focus { outline: none; border-color: var(--accent); }
 .whisper-inline p { margin: 0; font-size: 12px; }
 .mode-card:has(input:checked), .choice-card:has(input:checked) {
@@ -563,3 +563,9 @@ input[type="number"]:focus, select:focus { border-color: var(--accent); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
+
+.terms-field { display: flex; flex-direction: column; gap: 6px; }
+.terms-row { display: flex; align-items: center; gap: 6px; }
+.terms-row select, .terms-row input { flex: 1; min-width: 0; }
+.terms-row .btn.icon { flex: none; }
+.terms-field > label { display: block; }

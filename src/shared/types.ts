@@ -34,6 +34,8 @@ export interface CompressionSettings {
   whisperModel?: WhisperModelId;
   /** Transcribe mode only: jargon to correct mis-heard words to, comma separated. */
   transcriptTerms?: string;
+  /** Name of the course list the terms came from, shown in the info panel. */
+  transcriptTermList?: string;
   /** Also write .srt subtitles next to the text (default on). */
   transcriptSubtitles?: boolean;
 }

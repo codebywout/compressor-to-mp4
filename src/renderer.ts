@@ -12,12 +12,116 @@ type ToastTone = "info" | "ok" | "error";
 type PageId = "converter" | "history" | "settings" | "about";
 type ThemePreference = "system" | "light" | "dark";
 
+/** Same rules as src/core/app-storage.ts (tested there). */
+interface TermList { name: string; terms: string }
+const MAX_TERM_LISTS = 30;
+const MAX_TERM_LIST_NAME = 40;
+const MIGRATED_TERM_LIST = "Mijn vaktermen";
+
+function sanitizeTermLists(value: unknown): TermList[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const lists: TermList[] = [];
+  for (const entry of value as Array<Partial<TermList> | null>) {
+    if (!entry || typeof entry.name !== "string" || typeof entry.terms !== "string") continue;
+    const name = entry.name.replace(/\s+/g, " ").trim().slice(0, MAX_TERM_LIST_NAME);
+    if (!name || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    lists.push({ name, terms: entry.terms.slice(0, 1000) });
+    if (lists.length >= MAX_TERM_LISTS) break;
+  }
+  return lists;
+}
+
+function readTermLists(value: { termLists?: unknown; activeTermList?: unknown; transcriptTerms?: unknown }): { lists: TermList[]; active: string } {
+  let lists = sanitizeTermLists(value.termLists);
+  if (value.termLists === undefined && typeof value.transcriptTerms === "string" && value.transcriptTerms.trim()) {
+    lists = [{ name: MIGRATED_TERM_LIST, terms: value.transcriptTerms.slice(0, 1000) }];
+    return { lists, active: MIGRATED_TERM_LIST };
+  }
+  const active = typeof value.activeTermList === "string" && lists.some((list) => list.name === value.activeTermList) ? value.activeTermList : "";
+  return { lists, active };
+}
+
+/** Term lists per course; "" = no list chosen. */
+let termLists: TermList[] = [];
+let activeTermList = "";
+const NEW_TERM_LIST = "__new__";
+
+function activeTerms(): TermList | undefined {
+  return termLists.find((list) => list.name === activeTermList);
+}
+
+function renderTermLists(): void {
+  const select = $<HTMLSelectElement>("term-list");
+  const option = (value: string, label: string): HTMLOptionElement => {
+    const element = document.createElement("option");
+    element.value = value;
+    element.textContent = label;
+    return element;
+  };
+  const sorted = [...termLists].sort((a, b) => a.name.localeCompare(b.name, "nl", { sensitivity: "base" }));
+  select.replaceChildren(
+    option("", "Geen"),
+    ...sorted.map((list) => option(`list:${list.name}`, list.name)),
+    option(NEW_TERM_LIST, "+ Nieuw vak…")
+  );
+  select.value = activeTermList ? `list:${activeTermList}` : "";
+  const list = activeTerms();
+  $("transcript-terms").classList.toggle("hidden", !list);
+  $("term-list-delete").classList.toggle("hidden", !list);
+  if (list) $<HTMLTextAreaElement>("transcript-terms").value = list.terms;
+}
+
+function showNewTermList(show: boolean): void {
+  $("term-list-new").classList.toggle("hidden", !show);
+  $("term-list-row").classList.toggle("hidden", show);
+  $("transcript-terms").classList.toggle("hidden", show || !activeTerms());
+  if (show) {
+    const input = $<HTMLInputElement>("term-list-name");
+    input.value = "";
+    input.focus();
+  }
+}
+
+function addTermList(): void {
+  const input = $<HTMLInputElement>("term-list-name");
+  const name = input.value.replace(/\s+/g, " ").trim().slice(0, MAX_TERM_LIST_NAME);
+  if (!name) return input.focus();
+  if (termLists.some((list) => list.name.toLowerCase() === name.toLowerCase())) {
+    toast(`Er bestaat al een vak "${name}".`, "error");
+    return input.focus();
+  }
+  if (termLists.length >= MAX_TERM_LISTS) {
+    toast(`Je kunt maximaal ${MAX_TERM_LISTS} vakken bewaren. Verwijder eerst een vak.`, "error");
+    return;
+  }
+  termLists.push({ name, terms: "" });
+  activeTermList = name;
+  showNewTermList(false);
+  renderTermLists();
+  $<HTMLTextAreaElement>("transcript-terms").focus();
+  savePreferences();
+}
+
+function deleteTermList(): void {
+  const list = activeTerms();
+  if (!list) return;
+  if (list.terms.trim() && !window.confirm(`Vak "${list.name}" met zijn vaktermen verwijderen?`)) return;
+  termLists = termLists.filter((entry) => entry !== list);
+  activeTermList = "";
+  renderTermLists();
+  savePreferences();
+}
+
 interface Preferences {
   mode?: CompressionSettings["mode"];
   transcriptLanguage?: TranscriptLanguage;
   whisperModel?: WhisperModelId;
   transcriptTerms?: string;
   transcriptSubtitles?: boolean;
+  termLists?: TermList[];
+  activeTermList?: string;
   targetMb?: number;
   concurrency?: number;
   audioBitrate?: string;
@@ -212,7 +316,8 @@ function readSettings(): CompressionSettings {
     encoderPreference: $<HTMLSelectElement>("encoder-preference").value as CompressionSettings["encoderPreference"],
     transcriptLanguage: $<HTMLSelectElement>("transcript-language").value as TranscriptLanguage,
     whisperModel: selectedWhisperModel(),
-    transcriptTerms: $<HTMLTextAreaElement>("transcript-terms").value.trim() || undefined,
+    transcriptTerms: activeTerms()?.terms.trim() || undefined,
+    transcriptTermList: activeTerms()?.name,
     transcriptSubtitles: $<HTMLInputElement>("transcript-subtitles").checked
   };
 }
@@ -545,7 +650,8 @@ function savePreferences(): void {
     mode: currentMode(),
     transcriptLanguage: $<HTMLSelectElement>("transcript-language").value as TranscriptLanguage,
     whisperModel: selectedWhisperModel(),
-    transcriptTerms: $<HTMLTextAreaElement>("transcript-terms").value.slice(0, 1000),
+    termLists,
+    activeTermList,
     transcriptSubtitles: $<HTMLInputElement>("transcript-subtitles").checked,
     targetMb: Number($<HTMLInputElement>("target-mb").value) || 50,
     concurrency: readConcurrency(),
@@ -586,8 +692,10 @@ function sanitizePreferences(raw: string | null): Preferences | null {
       preferences.transcriptLanguage = value.transcriptLanguage;
     }
     if (value.whisperModel === "base" || value.whisperModel === "small" || value.whisperModel === "large-v3-turbo") preferences.whisperModel = value.whisperModel;
-    if (typeof value.transcriptTerms === "string") preferences.transcriptTerms = value.transcriptTerms.slice(0, 1000);
     if (typeof value.transcriptSubtitles === "boolean") preferences.transcriptSubtitles = value.transcriptSubtitles;
+    const terms = readTermLists(value);
+    preferences.termLists = terms.lists;
+    preferences.activeTermList = terms.active;
     if (typeof value.targetMb === "number" && Number.isFinite(value.targetMb) && value.targetMb > 0) preferences.targetMb = value.targetMb;
     if (typeof value.concurrency === "number" && Number.isFinite(value.concurrency)) {
       preferences.concurrency = Math.min(8, Math.max(0, Math.round(value.concurrency)));
@@ -655,6 +763,12 @@ function sanitizeHistory(raw: string | null): HistoryEntry[] {
 }
 
 function loadPreferences(): void {
+  loadPreferencesInto();
+  // Also on a first start or unreadable preferences: the course list must show "Geen" and "Nieuw vak".
+  renderTermLists();
+}
+
+function loadPreferencesInto(): void {
   try {
     const preferences = sanitizePreferences(localStorage.getItem(STORAGE_KEY));
     if (!preferences) {
@@ -663,7 +777,8 @@ function loadPreferences(): void {
     }
     setSelect("transcript-language", preferences.transcriptLanguage);
     setSelect("whisper-model", preferences.whisperModel);
-    if (typeof preferences.transcriptTerms === "string") $<HTMLTextAreaElement>("transcript-terms").value = preferences.transcriptTerms;
+    termLists = preferences.termLists ?? [];
+    activeTermList = preferences.activeTermList ?? "";
     if (typeof preferences.transcriptSubtitles === "boolean") $<HTMLInputElement>("transcript-subtitles").checked = preferences.transcriptSubtitles;
     if (preferences.mode) {
       const input = document.querySelector<HTMLInputElement>(`input[name="processing-mode"][value="${preferences.mode}"]`);
@@ -815,7 +930,10 @@ function renderDetails(): void {
     if (item.result.detectedLanguage) {
       rows.push(["Taal", LANGUAGE_LABEL[item.result.detectedLanguage] ?? item.result.detectedLanguage.toUpperCase()]);
     }
-    if (item.result.termCorrections) rows.push(["Vaktermen", `${item.result.termCorrections} keer verbeterd`]);
+    const corrections = item.result.termCorrections ? `${item.result.termCorrections} keer verbeterd` : "";
+    if (item.result.settings.transcriptTermList) {
+      rows.push(["Vaktermen", `${item.result.settings.transcriptTermList} · ${corrections || "niets verbeterd"}`]);
+    } else if (corrections) rows.push(["Vaktermen", corrections]);
     rows.push(["Opgeslagen als", item.result.outputPath]);
     if (item.result.subtitlePath) rows.push(["Ondertitels", item.result.subtitlePath]);
     if (item.result.performance) rows.push(["Verwerkingstijd", formatDuration(item.result.performance.totalMs / 1000)]);
@@ -1398,7 +1516,30 @@ for (const id of ["target-mb", "audio-bitrate", "video-codec", "encoder-preferen
   });
 }
 $("advanced-toggle").addEventListener("toggle", () => savePreferences());
-$("transcript-terms").addEventListener("input", () => savePreferences());
+$("transcript-terms").addEventListener("input", () => {
+  const list = activeTerms();
+  if (!list) return;
+  list.terms = $<HTMLTextAreaElement>("transcript-terms").value.slice(0, 1000);
+  savePreferences();
+});
+$("term-list").addEventListener("change", () => {
+  const value = $<HTMLSelectElement>("term-list").value;
+  if (value === NEW_TERM_LIST) {
+    renderTermLists();
+    showNewTermList(true);
+    return;
+  }
+  activeTermList = value.startsWith("list:") ? value.slice(5) : "";
+  renderTermLists();
+  savePreferences();
+});
+$("term-list-delete").addEventListener("click", deleteTermList);
+$("term-list-add").addEventListener("click", addTermList);
+$("term-list-cancel").addEventListener("click", () => showNewTermList(false));
+$("term-list-name").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") { event.preventDefault(); addTermList(); }
+  else if (event.key === "Escape") { event.preventDefault(); showNewTermList(false); }
+});
 $("transcript-subtitles").addEventListener("change", () => savePreferences());
 for (const id of ["transcript-language", "whisper-model"]) {
   $(id).addEventListener("change", () => {

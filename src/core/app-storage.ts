@@ -6,6 +6,8 @@ export interface StoredPreferences {
   whisperModel?: string;
   transcriptTerms?: string;
   transcriptSubtitles?: boolean;
+  termLists?: TermList[];
+  activeTermList?: string;
   targetMb?: number;
   concurrency?: number;
   audioBitrate?: string;
@@ -40,6 +42,47 @@ const FRAMERATES = new Set(["original", "24", "25", "30", "60"]);
 const LANGUAGES = new Set(["auto", "nl", "en", "fr", "de", "es"]);
 const WHISPER_MODELS = new Set(["base", "small", "large-v3-turbo"]);
 
+/** A named list of technical terms, one per course ("Ethiek", "AI"). */
+export interface TermList {
+  name: string;
+  terms: string;
+}
+
+export const MAX_TERM_LISTS = 30;
+export const MAX_TERM_LIST_NAME = 40;
+/** Name given to the single list of 1.4.2-1.5.0 when it becomes the first course list. */
+export const MIGRATED_TERM_LIST = "Mijn vaktermen";
+
+/** Valid lists only: trimmed names, no duplicates (case ignored), bounded sizes. */
+export function sanitizeTermLists(value: unknown): TermList[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const lists: TermList[] = [];
+  for (const entry of value as Array<Partial<TermList> | null>) {
+    if (!entry || typeof entry.name !== "string" || typeof entry.terms !== "string") continue;
+    const name = entry.name.replace(/\s+/g, " ").trim().slice(0, MAX_TERM_LIST_NAME);
+    if (!name || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    lists.push({ name, terms: entry.terms.slice(0, 1000) });
+    if (lists.length >= MAX_TERM_LISTS) break;
+  }
+  return lists;
+}
+
+/**
+ * The lists and the chosen one from stored preferences. Up to 1.5.0 there was one list
+ * (transcriptTerms); a non-empty one becomes the first course list, so nothing is lost.
+ */
+export function readTermLists(value: { termLists?: unknown; activeTermList?: unknown; transcriptTerms?: unknown }): { lists: TermList[]; active: string } {
+  let lists = sanitizeTermLists(value.termLists);
+  if (value.termLists === undefined && typeof value.transcriptTerms === "string" && value.transcriptTerms.trim()) {
+    lists = [{ name: MIGRATED_TERM_LIST, terms: value.transcriptTerms.slice(0, 1000) }];
+    return { lists, active: MIGRATED_TERM_LIST };
+  }
+  const active = typeof value.activeTermList === "string" && lists.some((list) => list.name === value.activeTermList) ? value.activeTermList : "";
+  return { lists, active };
+}
+
 export function parsePreferencesJson(raw: string | null): StoredPreferences | null {
   if (!raw) return null;
   try {
@@ -51,6 +94,9 @@ export function parsePreferencesJson(raw: string | null): StoredPreferences | nu
     if (typeof value.whisperModel === "string" && WHISPER_MODELS.has(value.whisperModel)) preferences.whisperModel = value.whisperModel;
     if (typeof value.transcriptTerms === "string") preferences.transcriptTerms = value.transcriptTerms.slice(0, 1000);
     if (typeof value.transcriptSubtitles === "boolean") preferences.transcriptSubtitles = value.transcriptSubtitles;
+    const { lists, active } = readTermLists(value);
+    if (lists.length) preferences.termLists = lists;
+    if (active) preferences.activeTermList = active;
     if (typeof value.targetMb === "number" && Number.isFinite(value.targetMb) && value.targetMb > 0) {
       preferences.targetMb = value.targetMb;
     }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseEncoderSupport, parseHistoryJson, parsePreferencesJson } from "../src/core/app-storage";
+import { MIGRATED_TERM_LIST, parseEncoderSupport, parseHistoryJson, parsePreferencesJson, readTermLists, sanitizeTermLists } from "../src/core/app-storage";
 
 test("parses valid preferences and clamps concurrency", () => {
   const preferences = parsePreferencesJson(JSON.stringify({
@@ -87,4 +87,33 @@ test("keeps transcribe preferences and drops unknown models or languages", () =>
   assert.equal(invalid?.mode, undefined);
   assert.equal(invalid?.transcriptLanguage, undefined);
   assert.equal(invalid?.whisperModel, undefined);
+});
+
+test("turns the single term list of 1.5.0 into the first course list", () => {
+  const preferences = parsePreferencesJson(JSON.stringify({ transcriptTerms: "Bellman, nutsfunctie" }));
+  assert.deepEqual(preferences?.termLists, [{ name: MIGRATED_TERM_LIST, terms: "Bellman, nutsfunctie" }]);
+  assert.equal(preferences?.activeTermList, MIGRATED_TERM_LIST);
+  // An empty old list does not create a course.
+  assert.equal(parsePreferencesJson(JSON.stringify({ transcriptTerms: "  " }))?.termLists, undefined);
+  // Once lists exist, the old field is ignored (also after deleting every list).
+  assert.equal(parsePreferencesJson(JSON.stringify({ transcriptTerms: "oud", termLists: [] }))?.termLists, undefined);
+});
+
+test("keeps valid course lists and only a chosen list that exists", () => {
+  const { lists, active } = readTermLists({
+    termLists: [
+      { name: "  Ethiek  ", terms: "deugdethiek" },
+      { name: "ethiek", terms: "dubbel" },
+      { name: "", terms: "zonder naam" },
+      { name: "AI", terms: 5 },
+      null,
+      { name: "x".repeat(60), terms: "t".repeat(1200) }
+    ],
+    activeTermList: "Statistiek"
+  });
+  assert.deepEqual(lists.map((list) => list.name), ["Ethiek", "x".repeat(40)]);
+  assert.equal(lists[1].terms.length, 1000);
+  assert.equal(active, "");
+  assert.equal(readTermLists({ termLists: [{ name: "AI", terms: "" }], activeTermList: "AI" }).active, "AI");
+  assert.equal(sanitizeTermLists(Array.from({ length: 50 }, (_, i) => ({ name: `Vak ${i}`, terms: "" }))).length, 30);
 });
