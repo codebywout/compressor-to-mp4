@@ -114,3 +114,19 @@ test("reserves .txt transcripts next to the input without clashing with videos",
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("reserves text and subtitles under one shared free name", () => {
+  const dir = mkdtempSync(join(tmpdir(), "vc-set-"));
+  try {
+    const input = join(dir, "les.mp4");
+    writeFileSync(join(dir, "les.srt"), "");
+    const allocator = new OutputPathAllocator();
+    assert.deepEqual(allocator.reserveSetFromInput(input, undefined, [".txt", ".srt"]), [join(dir, "les (1).txt"), join(dir, "les (1).srt")]);
+    assert.deepEqual(allocator.reserveSetFromInput(input, undefined, [".txt", ".srt"]), [join(dir, "les (2).txt"), join(dir, "les (2).srt")]);
+    writeFileSync(join(dir, "les (1).txt"), "");
+    const moved = allocator.ensureSetStillAvailable([join(dir, "les (1).txt"), join(dir, "les (1).srt")], input, undefined, [".txt", ".srt"]);
+    assert.deepEqual(moved, [join(dir, "les (3).txt"), join(dir, "les (3).srt")]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

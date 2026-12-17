@@ -151,7 +151,7 @@
                   </label>
                   <label class="mode-card span-2">
                     <input type="radio" name="processing-mode" value="transcribe">
-                    <span><strong>Transcriberen</strong><small>Gesproken tekst naar een .txt-bestand</small></span>
+                    <span><strong>Transcriberen</strong><small>Gesproken tekst naar .txt en ondertitels</small></span>
                   </label>
                 </div>
 
@@ -183,6 +183,7 @@
                   <label id="terms-field" class="span-2 hidden">Vaktermen <span class="muted">(optioneel)</span>
                     <textarea id="transcript-terms" rows="2" maxlength="1000" placeholder="bv. Bellman, nutsfunctie, policy iteration" title="Woorden die in de opname voorkomen. Verkeerd verstane varianten (zoals Belman of Nudge-functie) worden in de tekst verbeterd."></textarea>
                   </label>
+                  <label id="subtitles-field" class="check span-2 hidden" title="Een .srt-bestand met dezelfde naam: VLC en de meeste spelers tonen de tekst dan onder de video."><input id="transcript-subtitles" type="checkbox" checked><span>Ook ondertitels opslaan (.srt)</span></label>
                   <label id="model-field" class="hidden">Kwaliteit
                     <select id="whisper-model">
                       <option value="base">Snel</option>

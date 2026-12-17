@@ -107,6 +107,8 @@ function validateBatchItem(item: BatchItem): void {
     if (!["auto", "nl", "en", "fr", "de", "es"].includes(item.settings.transcriptLanguage ?? "auto")) throw new Error("Ongeldige taal.");
     const terms = item.settings.transcriptTerms;
     if (terms !== undefined && (typeof terms !== "string" || terms.length > MAX_TERMS_LENGTH)) throw new Error("De lijst met vaktermen is te lang.");
+    const subtitles = item.settings.transcriptSubtitles;
+    if (subtitles !== undefined && typeof subtitles !== "boolean") throw new Error("Ongeldige ondertitelkeuze.");
   }
   if (item.settings.mode === "compress" && (!Number.isFinite(item.settings.targetMb) || item.settings.targetMb <= 0)) throw new Error("Doelgrootte moet groter zijn dan 0 MB.");
   if (!["h264", "h265"].includes(item.settings.videoCodec)) throw new Error("Ongeldige compressie-instellingen.");

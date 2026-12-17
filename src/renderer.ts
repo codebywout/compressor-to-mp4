@@ -17,6 +17,7 @@ interface Preferences {
   transcriptLanguage?: TranscriptLanguage;
   whisperModel?: WhisperModelId;
   transcriptTerms?: string;
+  transcriptSubtitles?: boolean;
   targetMb?: number;
   concurrency?: number;
   audioBitrate?: string;
@@ -211,7 +212,8 @@ function readSettings(): CompressionSettings {
     encoderPreference: $<HTMLSelectElement>("encoder-preference").value as CompressionSettings["encoderPreference"],
     transcriptLanguage: $<HTMLSelectElement>("transcript-language").value as TranscriptLanguage,
     whisperModel: selectedWhisperModel(),
-    transcriptTerms: $<HTMLTextAreaElement>("transcript-terms").value.trim() || undefined
+    transcriptTerms: $<HTMLTextAreaElement>("transcript-terms").value.trim() || undefined,
+    transcriptSubtitles: $<HTMLInputElement>("transcript-subtitles").checked
   };
 }
 
@@ -508,6 +510,7 @@ function updateModeUi(): void {
   $("language-field").classList.toggle("hidden", !transcribing);
   $("model-field").classList.toggle("hidden", !transcribing);
   $("terms-field").classList.toggle("hidden", !transcribing);
+  $("subtitles-field").classList.toggle("hidden", !transcribing);
   $("file-list").closest("table")?.classList.toggle("convert-mode", converting);
   $("file-list").closest("table")?.classList.toggle("transcribe-mode", transcribing);
   renderWhisperInline();
@@ -543,6 +546,7 @@ function savePreferences(): void {
     transcriptLanguage: $<HTMLSelectElement>("transcript-language").value as TranscriptLanguage,
     whisperModel: selectedWhisperModel(),
     transcriptTerms: $<HTMLTextAreaElement>("transcript-terms").value.slice(0, 1000),
+    transcriptSubtitles: $<HTMLInputElement>("transcript-subtitles").checked,
     targetMb: Number($<HTMLInputElement>("target-mb").value) || 50,
     concurrency: readConcurrency(),
     audioBitrate: $<HTMLSelectElement>("audio-bitrate").value,
@@ -583,6 +587,7 @@ function sanitizePreferences(raw: string | null): Preferences | null {
     }
     if (value.whisperModel === "base" || value.whisperModel === "small" || value.whisperModel === "large-v3-turbo") preferences.whisperModel = value.whisperModel;
     if (typeof value.transcriptTerms === "string") preferences.transcriptTerms = value.transcriptTerms.slice(0, 1000);
+    if (typeof value.transcriptSubtitles === "boolean") preferences.transcriptSubtitles = value.transcriptSubtitles;
     if (typeof value.targetMb === "number" && Number.isFinite(value.targetMb) && value.targetMb > 0) preferences.targetMb = value.targetMb;
     if (typeof value.concurrency === "number" && Number.isFinite(value.concurrency)) {
       preferences.concurrency = Math.min(8, Math.max(0, Math.round(value.concurrency)));
@@ -659,6 +664,7 @@ function loadPreferences(): void {
     setSelect("transcript-language", preferences.transcriptLanguage);
     setSelect("whisper-model", preferences.whisperModel);
     if (typeof preferences.transcriptTerms === "string") $<HTMLTextAreaElement>("transcript-terms").value = preferences.transcriptTerms;
+    if (typeof preferences.transcriptSubtitles === "boolean") $<HTMLInputElement>("transcript-subtitles").checked = preferences.transcriptSubtitles;
     if (preferences.mode) {
       const input = document.querySelector<HTMLInputElement>(`input[name="processing-mode"][value="${preferences.mode}"]`);
       if (input) input.checked = true;
@@ -811,6 +817,7 @@ function renderDetails(): void {
     }
     if (item.result.termCorrections) rows.push(["Vaktermen", `${item.result.termCorrections} keer verbeterd`]);
     rows.push(["Opgeslagen als", item.result.outputPath]);
+    if (item.result.subtitlePath) rows.push(["Ondertitels", item.result.subtitlePath]);
     if (item.result.performance) rows.push(["Verwerkingstijd", formatDuration(item.result.performance.totalMs / 1000)]);
   } else if (item.result) {
     rows.push(
@@ -1392,6 +1399,7 @@ for (const id of ["target-mb", "audio-bitrate", "video-codec", "encoder-preferen
 }
 $("advanced-toggle").addEventListener("toggle", () => savePreferences());
 $("transcript-terms").addEventListener("input", () => savePreferences());
+$("transcript-subtitles").addEventListener("change", () => savePreferences());
 for (const id of ["transcript-language", "whisper-model"]) {
   $(id).addEventListener("change", () => {
     savePreferences();

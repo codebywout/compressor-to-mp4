@@ -44,6 +44,30 @@ export class OutputPathAllocator {
   }
 
   /**
+   * Reserve sibling outputs that share one name ("les.txt" + "les.srt"), so players find the
+   * subtitles next to the text. Returns the paths in the order of `extensions`.
+   */
+  reserveSetFromInput(inputPath: string, outputDirectory: string | undefined, extensions: string[]): string[] {
+    const parsed = parse(inputPath);
+    const directory = outputDirectory ?? parsed.dir;
+    for (let index = 0; index <= 10_000; index++) {
+      const base = index === 0 ? parsed.name : `${parsed.name} (${index})`;
+      const candidates = extensions.map((extension) => join(directory, `${base}${extension}`));
+      if (candidates.some((candidate) => this.reserved.has(this.key(candidate)) || existsSync(candidate))) continue;
+      for (const candidate of candidates) this.reserved.add(this.key(candidate));
+      return candidates;
+    }
+    throw new Error(`Kon geen unieke uitvoernaam vinden in "${directory}".`);
+  }
+
+  /** Re-check a set just before writing: if any name got taken on disk, pick a new free set. */
+  ensureSetStillAvailable(reservedPaths: string[], inputPath: string, outputDirectory: string | undefined, extensions: string[]): string[] {
+    if (reservedPaths.every((path) => this.reserved.has(this.key(path)) && !existsSync(path))) return reservedPaths;
+    for (const path of reservedPaths) this.release(path);
+    return this.reserveSetFromInput(inputPath, outputDirectory, extensions);
+  }
+
+  /**
    * Re-check just before the final move. If the reserved path became occupied
    * by something else on disk, release it and reserve a new free name.
    */

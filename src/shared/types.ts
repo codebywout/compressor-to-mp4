@@ -34,6 +34,8 @@ export interface CompressionSettings {
   whisperModel?: WhisperModelId;
   /** Transcribe mode only: jargon to correct mis-heard words to, comma separated. */
   transcriptTerms?: string;
+  /** Also write .srt subtitles next to the text (default on). */
+  transcriptSubtitles?: boolean;
 }
 
 export interface CompressionProgress {
@@ -76,6 +78,8 @@ export interface CompressionResult {
   detectedLanguage?: string;
   /** Transcribe mode: words corrected to one of the user's terms. */
   termCorrections?: number;
+  /** Subtitles written next to the transcript. */
+  subtitlePath?: string;
 }
 
 export type BatchItemStatus = "queued" | "running" | "completed" | "failed" | "cancelled";

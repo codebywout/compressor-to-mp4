@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OutputPathAllocator } from "./output-paths";
 import { ManagedProcess } from "./process";
-import { applyTerms } from "./terms";
+import { cleanSegments, formatParagraphs, formatSrt, parseWhisperJson } from "./transcript-format";
 import { WhisperRuntime } from "./whisper-provider";
 import { CompressionProgress, CompressionResult, CompressionSettings, VideoMetadata } from "../shared/types";
 
@@ -17,6 +17,10 @@ export interface TranscribeOptions {
 /** Share of the bar used by audio extraction; whisper itself takes the rest. */
 const EXTRACT_SHARE = 8;
 const CANCELLED = "Transcriptie geannuleerd.";
+/** Longest segment in characters: two subtitle lines of about 42. */
+const SEGMENT_CHARS = 84;
+
+export { cleanTranscript, collapseRepeats } from "./transcript-format";
 
 /** Last `progress = N%` line in a whisper-cli stderr chunk, clamped (whisper can report >100 on short clips). */
 export function parseWhisperProgress(text: string): number | null {
@@ -32,68 +36,6 @@ export function usedCudaDevice(log: string): boolean {
 
 export function parseDetectedLanguage(text: string): string | null {
   return /auto-detected language:\s*([a-z]{2,3})\b/i.exec(text)?.[1]?.toLowerCase() ?? null;
-}
-
-/** whisper writes one segment per line with leading spaces; keep line breaks, drop blank lines. */
-export function cleanTranscript(raw: string): string {
-  const lines = raw
-    .replace(/^\uFEFF/, "")
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  // Loops often run across Whisper's segment lines, so collapse over the whole text.
-  const tokens: Token[] = lines.flatMap((line) => {
-    const words = line.split(/\s+/);
-    return words.map((text, index) => ({ text, breakAfter: index === words.length - 1 }));
-  });
-  const kept = collapseTokens(tokens);
-  let text = "";
-  for (const token of kept) text += token.text + (token.breakAfter ? "\n" : " ");
-  return text.trim().split("\n").map((line) => line.trim()).filter(Boolean).join("\n");
-}
-
-interface Token { text: string; breakAfter: boolean }
-
-/**
- * Safety net for Whisper repetition loops ("dat in ons dat in ons dat in ons ..."):
- * a phrase repeated three or more times back to back is kept once. Two repeats stay,
- * because people do repeat a phrase for emphasis.
- */
-export function collapseRepeats(text: string): string {
-  return collapseTokens(text.split(/\s+/).filter(Boolean).map((word) => ({ text: word, breakAfter: false })))
-    .map((token) => token.text)
-    .join(" ");
-}
-
-const MAX_PHRASE_WORDS = 40;
-
-function collapseTokens(tokens: Token[]): Token[] {
-  const keys = tokens.map((token) => token.text.toLowerCase().replace(/[.,;:!?"'()]/g, ""));
-  const same = (a: number, b: number, n: number): boolean => {
-    for (let k = 0; k < n; k++) if (keys[a + k] !== keys[b + k]) return false;
-    return true;
-  };
-  const out: Token[] = [];
-  let i = 0;
-  while (i < tokens.length) {
-    let collapsed = false;
-    for (let n = 1; n <= MAX_PHRASE_WORDS && i + n * 3 <= tokens.length; n++) {
-      if (keys.slice(i, i + n).join("") === "") continue;
-      let repeats = 1;
-      while (i + (repeats + 1) * n <= tokens.length && same(i, i + repeats * n, n)) repeats++;
-      // Single words need more repeats ("ja ja ja" is normal speech); phrases loop from three.
-      if (repeats >= (n === 1 ? 4 : 3)) {
-        // First copy for the capital letter, last word of the last copy for the closing punctuation.
-        const last = i + repeats * n - 1;
-        out.push(...tokens.slice(i, i + n - 1), { ...tokens[last] });
-        i += repeats * n;
-        collapsed = true;
-        break;
-      }
-    }
-    if (!collapsed) out.push(tokens[i++]);
-  }
-  return out;
 }
 
 export function countWords(text: string): number {
@@ -123,7 +65,8 @@ export class Transcriber {
     this.cancelled = false;
     const startedAt = Date.now();
     const allocator = options.outputAllocator ?? new OutputPathAllocator();
-    let reservedPath = allocator.reserveFromInput(inputPath, options.outputDirectory, ".txt");
+    const extensions = settings.transcriptSubtitles === false ? [".txt"] : [".txt", ".srt"];
+    let reservedPaths = allocator.reserveSetFromInput(inputPath, options.outputDirectory, extensions);
     const workDir = mkdtempSync(join(tmpdir(), "vc-work-"));
     const wavPath = join(workDir, "audio.wav");
     const outputBase = join(workDir, "transcript");
@@ -148,34 +91,37 @@ export class Transcriber {
         console.warn(`[Transcriber] NVIDIA-versie mislukt, terugval op processor: ${(error as Error).message}`);
         fellBackToCpu = true;
         label = `Whisper (${whisper.modelLabel})`;
-        rmSync(`${outputBase}.txt`, { force: true });
+        rmSync(`${outputBase}.json`, { force: true });
         emit({ status: "encoding", percent: EXTRACT_SHARE, speed: "", etaSeconds: null, bitrate: "", message: "NVIDIA-versnelling mislukt; verder op de processor" });
         log = await this.runWhisper(whisper.fallbackCliPath, whisper, wavPath, outputBase, language, metadata.duration, Date.now(), emit);
       }
       if (this.cancelled) throw new Error(CANCELLED);
       if (whisper.accelerator === "cuda" && !fellBackToCpu && !usedCudaDevice(log)) label = `Whisper (${whisper.modelLabel})`;
 
-      const rawPath = `${outputBase}.txt`;
+      const rawPath = `${outputBase}.json`;
       if (!existsSync(rawPath)) throw new Error("Whisper heeft geen tekstbestand gemaakt.");
-      const cleaned = cleanTranscript(readFileSync(rawPath, "utf8"));
-      if (!cleaned) throw new Error("Er is geen spraak herkend in dit bestand.");
-      const { text, replacements: termCorrections } = applyTerms(cleaned, settings.transcriptTerms);
+      const { segments, termCorrections } = cleanSegments(parseWhisperJson(readFileSync(rawPath, "utf8")), settings.transcriptTerms);
+      if (!segments.length) throw new Error("Er is geen spraak herkend in dit bestand.");
+      const text = formatParagraphs(segments);
 
       emit({ status: "encoding", percent: 99, speed: "", etaSeconds: null, bitrate: "", message: "Tekst wordt naast het bronbestand opgeslagen" });
-      reservedPath = allocator.ensureStillAvailable(reservedPath, inputPath, options.outputDirectory, ".txt");
+      reservedPaths = allocator.ensureSetStillAvailable(reservedPaths, inputPath, options.outputDirectory, extensions);
+      const [textPath, subtitlePath] = reservedPaths;
       // "wx": never overwrite a file that appeared in the meantime.
-      writeFileSync(reservedPath, `${text}\n`, { encoding: "utf8", flag: "wx" });
+      writeFileSync(textPath, `${text}\n`, { encoding: "utf8", flag: "wx" });
+      if (subtitlePath) writeFileSync(subtitlePath, formatSrt(segments), { encoding: "utf8", flag: "wx" });
       const totalMs = Date.now() - startedAt;
       return {
         inputPath,
-        outputPath: reservedPath,
+        outputPath: textPath,
+        subtitlePath,
         originalBytes: statSync(inputPath).size,
-        outputBytes: statSync(reservedPath).size,
+        outputBytes: statSync(textPath).size,
         duration: metadata.duration,
         videoBitrateKbps: 0,
         settings: { ...settings, transcriptLanguage: language },
         metadata,
-        wordCount: countWords(text),
+        wordCount: segments.reduce((sum, segment) => sum + countWords(segment.text), 0),
         detectedLanguage: language === "auto" ? parseDetectedLanguage(log) ?? undefined : language,
         termCorrections,
         performance: {
@@ -194,11 +140,11 @@ export class Transcriber {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (/EPERM|EACCES|permission denied/i.test(message)) {
-        throw new Error(`Geen schrijfrechten voor "${reservedPath}". Sluit het bestand als het open staat.`);
+        throw new Error(`Geen schrijfrechten voor "${reservedPaths[0]}". Sluit het bestand als het open staat.`);
       }
       throw error instanceof Error ? error : new Error(message);
     } finally {
-      allocator.release(reservedPath);
+      for (const path of reservedPaths) allocator.release(path);
       this.activeProcess = null;
       try {
         rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
@@ -234,7 +180,9 @@ export class Transcriber {
   ): Promise<string> {
     const args = [
       "-m", whisper.modelPath, "-f", wavPath, "-l", language, "-t", String(whisper.threads),
-      "-otxt", "-of", outputBase, "-pp", "-nt",
+      // JSON keeps the times; -ml/-sow cut it into subtitle-sized pieces at word boundaries
+      // (the recognised text itself is the same).
+      "-oj", "-of", outputBase, "-pp", "-nt", "-ml", String(SEGMENT_CHARS), "-sow",
       // Do not feed earlier text back as context: that is what turns one repeat into an endless loop.
       "-mc", "0",
       // Skip silence (pauses between slides), where Whisper invents and repeats text.
