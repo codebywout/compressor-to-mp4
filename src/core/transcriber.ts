@@ -35,12 +35,64 @@ export function parseDetectedLanguage(text: string): string | null {
 
 /** whisper writes one segment per line with leading spaces; keep line breaks, drop blank lines. */
 export function cleanTranscript(raw: string): string {
-  return raw
-    .replace(/^﻿/, "")
+  const lines = raw
+    .replace(/^\uFEFF/, "")
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter(Boolean)
-    .join("\n");
+    .filter(Boolean);
+  // Loops often run across Whisper's segment lines, so collapse over the whole text.
+  const tokens: Token[] = lines.flatMap((line) => {
+    const words = line.split(/\s+/);
+    return words.map((text, index) => ({ text, breakAfter: index === words.length - 1 }));
+  });
+  const kept = collapseTokens(tokens);
+  let text = "";
+  for (const token of kept) text += token.text + (token.breakAfter ? "\n" : " ");
+  return text.trim().split("\n").map((line) => line.trim()).filter(Boolean).join("\n");
+}
+
+interface Token { text: string; breakAfter: boolean }
+
+/**
+ * Safety net for Whisper repetition loops ("dat in ons dat in ons dat in ons ..."):
+ * a phrase repeated three or more times back to back is kept once. Two repeats stay,
+ * because people do repeat a phrase for emphasis.
+ */
+export function collapseRepeats(text: string): string {
+  return collapseTokens(text.split(/\s+/).filter(Boolean).map((word) => ({ text: word, breakAfter: false })))
+    .map((token) => token.text)
+    .join(" ");
+}
+
+const MAX_PHRASE_WORDS = 40;
+
+function collapseTokens(tokens: Token[]): Token[] {
+  const keys = tokens.map((token) => token.text.toLowerCase().replace(/[.,;:!?"'()]/g, ""));
+  const same = (a: number, b: number, n: number): boolean => {
+    for (let k = 0; k < n; k++) if (keys[a + k] !== keys[b + k]) return false;
+    return true;
+  };
+  const out: Token[] = [];
+  let i = 0;
+  while (i < tokens.length) {
+    let collapsed = false;
+    for (let n = 1; n <= MAX_PHRASE_WORDS && i + n * 3 <= tokens.length; n++) {
+      if (keys.slice(i, i + n).join("") === "") continue;
+      let repeats = 1;
+      while (i + (repeats + 1) * n <= tokens.length && same(i, i + repeats * n, n)) repeats++;
+      // Single words need more repeats ("ja ja ja" is normal speech); phrases loop from three.
+      if (repeats >= (n === 1 ? 4 : 3)) {
+        // First copy for the capital letter, last word of the last copy for the closing punctuation.
+        const last = i + repeats * n - 1;
+        out.push(...tokens.slice(i, i + n - 1), { ...tokens[last] });
+        i += repeats * n;
+        collapsed = true;
+        break;
+      }
+    }
+    if (!collapsed) out.push(tokens[i++]);
+  }
+  return out;
 }
 
 export function countWords(text: string): number {
@@ -179,7 +231,11 @@ export class Transcriber {
   ): Promise<string> {
     const args = [
       "-m", whisper.modelPath, "-f", wavPath, "-l", language, "-t", String(whisper.threads),
-      "-otxt", "-of", outputBase, "-pp", "-nt"
+      "-otxt", "-of", outputBase, "-pp", "-nt",
+      // Do not feed earlier text back as context: that is what turns one repeat into an endless loop.
+      "-mc", "0",
+      // Skip silence (pauses between slides), where Whisper invents and repeats text.
+      ...(whisper.vadModelPath ? ["--vad", "-vm", whisper.vadModelPath] : [])
     ];
     // Keep the start (device and language lines) and the end (errors); long runs print a lot in between.
     let head = "";

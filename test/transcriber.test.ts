@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cleanTranscript, countWords, explainFailure, parseDetectedLanguage, parseWhisperProgress, usedCudaDevice } from "../src/core/transcriber";
+import { cleanTranscript, collapseRepeats, countWords, explainFailure, parseDetectedLanguage, parseWhisperProgress, usedCudaDevice } from "../src/core/transcriber";
 
 test("parses the last whisper progress value and clamps it to 0-100", () => {
   assert.equal(parseWhisperProgress("whisper_print_progress_callback: progress =  15%\n"), 15);
@@ -34,4 +34,31 @@ test("recognises whether whisper really ran on the NVIDIA GPU", () => {
   assert.equal(usedCudaDevice("whisper_backend_init_gpu: device 0: CUDA0 (type: 1)"), true);
   // CUDA build without a usable GPU silently falls back to the CPU backend.
   assert.equal(usedCudaDevice("whisper_backend_init_gpu: device 0: CPU (type: 0)\nload_backend: loaded CPU backend"), false);
+});
+
+test("collapses Whisper repetition loops but keeps normal repetition", () => {
+  assert.equal(
+    collapseRepeats("vandaar natuurlijk dat in ons dat in ons dat in ons dat in ons dat in ons dat"),
+    "vandaar natuurlijk dat in ons dat"
+  );
+  assert.equal(
+    collapseRepeats("En dat geeft aanleiding tot het volgende algoritme. En dat geeft aanleiding tot het volgende algoritme. En dat geeft aanleiding tot het volgende algoritme."),
+    "En dat geeft aanleiding tot het volgende algoritme."
+  );
+  assert.equal(collapseRepeats("de maximale fout fout die gemaakt wordt gemaakt wordt gemaakt wordt gemaakt wordt."), "de maximale fout fout die gemaakt wordt.");
+  // Speech, not loops: two repeats, short "ja ja ja", and ordinary sentences stay as they are.
+  assert.equal(collapseRepeats("naar boven, naar onder, naar boven, naar onder"), "naar boven, naar onder, naar boven, naar onder");
+  assert.equal(collapseRepeats("ja ja ja dat klopt"), "ja ja ja dat klopt");
+  assert.equal(collapseRepeats("Dus die delta wat we daar willen gaan berekenen."), "Dus die delta wat we daar willen gaan berekenen.");
+});
+
+test("collapses loops that run across Whisper's segment lines", () => {
+  const line = "En dan kan je dus de utility uit gaan halen.";
+  assert.equal(cleanTranscript(`Intro.\n${line}\n${line}\n${line}\n${line}\nEinde.`), `Intro.\n${line}\nEinde.`);
+  assert.equal(
+    cleanTranscript("En vandaar natuurlijk dat in ons\ndat in ons dat in ons dat\nin ons dat in ons dat in ons\nen je gaat dus die updates doen."),
+    "En vandaar natuurlijk dat in ons\nen je gaat dus die updates doen."
+  );
+  // Two copies of a line are left alone.
+  assert.equal(cleanTranscript(`${line}\n${line}`), `${line}\n${line}`);
 });

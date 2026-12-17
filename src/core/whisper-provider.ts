@@ -80,6 +80,17 @@ export const WHISPER_MODELS: Record<WhisperModelId, WhisperModelInfo> = {
   }
 };
 
+/**
+ * Silero voice-activity model. whisper.cpp skips silence with it, which is where Whisper
+ * invents text and falls into repetition loops (pauses between slides in a lecture).
+ */
+export const WHISPER_VAD_MODEL = {
+  file: "ggml-silero-v6.2.0.bin",
+  url: "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin",
+  sha256: "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987",
+  bytes: 885_098
+} as const;
+
 export function isWhisperModelId(value: unknown): value is WhisperModelId {
   return typeof value === "string" && Object.prototype.hasOwnProperty.call(WHISPER_MODELS, value);
 }
@@ -96,6 +107,8 @@ export interface WhisperStatus {
   nvidiaGpu: string | null;
   /** Which models are fully downloaded. */
   models: Record<WhisperModelId, boolean>;
+  /** Silence-detection model present (optional; transcription works without it). */
+  vad: boolean;
   message: string;
 }
 
@@ -107,6 +120,8 @@ export interface WhisperRuntime {
   fallbackCliPath: string | null;
   modelPath: string;
   modelLabel: string;
+  /** Silero VAD model, or null when it could not be downloaded. */
+  vadModelPath: string | null;
   threads: number;
 }
 
@@ -209,7 +224,7 @@ export async function downloadVerified(options: DownloadOptions): Promise<void> 
 export class WhisperProvider {
   private status: WhisperStatus = {
     state: "checking", binary: false, location: null, cuda: false, cudaLocation: null, nvidiaGpu: null,
-    models: noModels(), message: "Spraakherkenning wordt gecontroleerd..."
+    models: noModels(), vad: false, message: "Spraakherkenning wordt gecontroleerd..."
   };
   private installing: Promise<WhisperStatus> | null = null;
 
@@ -231,6 +246,29 @@ export class WhisperProvider {
     return join(this.modelDirectory, WHISPER_MODELS[model].file);
   }
 
+  private get vadModelPath(): string { return join(this.modelDirectory, WHISPER_VAD_MODEL.file); }
+
+  private hasVad(): boolean {
+    return existsSync(this.vadModelPath) && statSync(this.vadModelPath).size === WHISPER_VAD_MODEL.bytes;
+  }
+
+  /**
+   * Downloads the small VAD model when it is missing. Installs from 1.4.0 predate it, so this
+   * also runs at startup and before a batch. Failure (offline) is not fatal.
+   */
+  async ensureVad(): Promise<boolean> {
+    if (this.hasVad()) return true;
+    try {
+      mkdirSync(this.modelDirectory, { recursive: true });
+      await downloadVerified({ url: WHISPER_VAD_MODEL.url, destination: this.vadModelPath, sha256: WHISPER_VAD_MODEL.sha256, expectedBytes: WHISPER_VAD_MODEL.bytes, idleTimeoutMs: 20_000 });
+      this.status = { ...this.status, vad: true };
+      return true;
+    } catch (error) {
+      log(`VAD model download failed: ${(error as Error).message}`);
+      return false;
+    }
+  }
+
   /** Runtime for one transcription batch, or an error message explaining what is missing. */
   runtimeFor(model: WhisperModelId): WhisperRuntime | string {
     if (!this.status.binary || !this.status.location) return "Spraakherkenning is niet geïnstalleerd. Installeer ze via Instellingen.";
@@ -245,6 +283,7 @@ export class WhisperProvider {
       fallbackCliPath: useCuda ? cpuPath : null,
       modelPath: this.getModelPath(model),
       modelLabel: WHISPER_MODELS[model].label,
+      vadModelPath: this.hasVad() ? this.vadModelPath : null,
       // whisper.cpp stops scaling well past ~8 threads; leave one core for the UI.
       threads: Math.max(1, Math.min(8, availableParallelism() - 1))
     };
@@ -262,7 +301,7 @@ export class WhisperProvider {
       this.checkBuild(WHISPER_CUDA_BUILD),
       this.detectNvidia().catch(() => null)
     ]);
-    const base = { models, nvidiaGpu, cuda: cuda.ok, cudaLocation: cuda.location };
+    const base = { models, nvidiaGpu, cuda: cuda.ok, cudaLocation: cuda.location, vad: this.hasVad() };
     if (!cpu.location) {
       this.status = { ...base, state: "missing", binary: false, location: null, message: "Spraakherkenning is niet geïnstalleerd." };
       return this.status;
@@ -325,6 +364,7 @@ export class WhisperProvider {
       await downloadVerified({ url: info.url, destination: this.getModelPath(model), sha256: info.sha256, expectedBytes: info.bytes, onBytes: report });
       doneBytes += info.bytes;
     }
+    await this.ensureVad();
     if (needCuda) {
       log(`Installing whisper.cpp CUDA ${WHISPER_CUDA_BUILD.tag}`);
       await this.installBinary(WHISPER_CUDA_BUILD, report);

@@ -314,6 +314,8 @@ app.whenReady().then(() => {
     if (transcribing) {
       if (whisperProvider.isInstalling()) throw new Error("De spraakherkenning wordt nog geïnstalleerd. Wacht tot dat klaar is.");
       await whisperProvider.detect();
+      // Installs from 1.4.0 lack the silence-detection model; fetch it (about 1 MB) before starting.
+      if (whisperProvider.getStatus().binary) await whisperProvider.ensureVad();
       sendWhisperStatus();
       const model = preparedItems.find((item) => item.settings.mode === "transcribe")?.settings.whisperModel ?? "small";
       const runtime = whisperProvider.runtimeFor(model);
@@ -384,7 +386,13 @@ app.whenReady().then(() => {
     }
     return null;
   });
-  void whisperProvider.detect().then(sendWhisperStatus).catch((error: Error) => {
+  void whisperProvider.detect().then(async (status) => {
+    sendWhisperStatus();
+    if (status.binary && !status.vad) {
+      await whisperProvider.ensureVad();
+      sendWhisperStatus();
+    }
+  }).catch((error: Error) => {
     console.warn(`[Whisper] Detectie mislukt: ${error.message}`);
   });
   void provider.detect().then((status) => {
