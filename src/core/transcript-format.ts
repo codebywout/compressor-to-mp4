@@ -51,7 +51,37 @@ export function cleanSegments(segments: Segment[], terms?: string): { segments: 
   const { text, replacements } = applyTerms(kept.map((segment) => segment.text).join("\n"), terms);
   const lines = text.split("\n");
   if (lines.length !== kept.length) return { segments: kept, termCorrections: 0 };
-  return { segments: kept.map((segment, index) => ({ ...segment, text: lines[index] })), termCorrections: replacements };
+  const sentences = capitalizeSentences(lines);
+  return { segments: kept.map((segment, index) => ({ ...segment, text: sentences[index] })), termCorrections: replacements };
+}
+
+/** Dutch, English, French, German and Spanish abbreviations that do not end a sentence. */
+const ABBREVIATIONS = new Set([
+  "bv", "bijv", "bvb", "nl", "resp", "ca", "enz", "etc", "nr", "blz", "pag", "art", "fig", "vgl", "cf", "incl", "excl",
+  "prof", "dr", "ir", "ing", "mr", "mevr", "mrs", "ms", "dhr", "st", "vs", "max", "min", "evt", "zgn", "zog", "al", "bzw", "usw", "sr", "sra"
+]);
+
+/**
+ * Whisper sometimes starts a sentence in lower case after a full stop ("activiteit. leren").
+ * Only a plain lower-case word right after a clear sentence end changes; abbreviations, "3.",
+ * "...", "'s avonds" and spellings such as "iPhone" stay. Sentences may run on in the next line.
+ */
+export function capitalizeSentences(lines: string[]): string[] {
+  let previous = "";
+  return lines.map((line) => line.split(" ").map((word) => {
+    const upper = endsSentence(previous) && /^\p{Ll}[\p{Ll}\p{M}'’-]*[^\p{L}\p{N}]*$/u.test(word);
+    if (word) previous = word;
+    return upper ? word[0].toUpperCase() + word.slice(1) : word;
+  }).join(" "));
+}
+
+function endsSentence(word: string): boolean {
+  const match = /^(.*?)([.!?]+)["'”’)]*$/u.exec(word);
+  if (!match || match[2].includes("..")) return false;
+  if (/[!?]/.test(match[2])) return true;
+  const core = match[1].replace(/^[^\p{L}\p{N}]+/u, "").toLowerCase();
+  // One letter ("p."), dots inside ("o.a.") and numbers ("3.") are not sentence ends.
+  return core.length > 1 && !core.includes(".") && !/^\d+$/.test(core) && !ABBREVIATIONS.has(core);
 }
 
 /** Plain text, one line per segment: loops removed, blank lines dropped (input: whisper's `-otxt`). */

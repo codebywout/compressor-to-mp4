@@ -47,6 +47,8 @@ const WHISPER_MODELS = new Set(["base", "small", "large-v3-turbo"]);
 export interface TermList {
   name: string;
   terms: string;
+  /** Spoken language of this course; absent = the general choice. */
+  language?: string;
 }
 
 export const MAX_TERM_LISTS = 30;
@@ -64,7 +66,9 @@ export function sanitizeTermLists(value: unknown): TermList[] {
     const name = entry.name.replace(/\s+/g, " ").trim().slice(0, MAX_TERM_LIST_NAME);
     if (!name || seen.has(name.toLowerCase())) continue;
     seen.add(name.toLowerCase());
-    lists.push({ name, terms: entry.terms.slice(0, MAX_TERMS_LENGTH) });
+    const list: TermList = { name, terms: entry.terms.slice(0, MAX_TERMS_LENGTH) };
+    if (typeof entry.language === "string" && LANGUAGES.has(entry.language)) list.language = entry.language;
+    lists.push(list);
     if (lists.length >= MAX_TERM_LISTS) break;
   }
   return lists;

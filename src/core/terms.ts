@@ -178,6 +178,8 @@ export function applyTerms(text: string, rawTerms: string[] | string | undefined
     byLetter.set(term.key[0], bucket);
   }
   let replacements = 0;
+  // Lines are pieces of running speech: a new line is only a new sentence if the last one ended.
+  let lineBefore = "";
   const lines = text.split("\n").map((line) => {
     const words = line.split(" ");
     const out: string[] = [];
@@ -200,7 +202,7 @@ export function applyTerms(text: string, rawTerms: string[] | string | undefined
           if (span > term.words && group.some((token) => normalize(token.core).length < 3)) continue;
           const core = group.map((token) => token.core).join("");
           const lead = group[0].lead;
-          const previous = out.length ? out[out.length - 1] : "";
+          const previous = out.length ? out[out.length - 1] : lineBefore;
           const sentenceStart = previous === "" || /[.!?]["')]*$/.test(previous);
           const trail = group[group.length - 1].trail;
           let replacement: string | null = null;
@@ -223,7 +225,9 @@ export function applyTerms(text: string, rawTerms: string[] | string | undefined
       }
       if (!done) out.push(words[i++]);
     }
-    return out.join(" ");
+    const result = out.join(" ");
+    if (result.trim()) lineBefore = result;
+    return result;
   });
   return { text: lines.join("\n"), replacements };
 }

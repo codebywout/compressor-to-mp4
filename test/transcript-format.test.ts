@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cleanSegments, formatParagraphs, formatSrt, formatStamp, parseWhisperJson, Segment, wrapSubtitle } from "../src/core/transcript-format";
+import { capitalizeSentences, cleanSegments, formatParagraphs, formatSrt, formatStamp, parseWhisperJson, Segment, wrapSubtitle } from "../src/core/transcript-format";
 
 const json = (items: Array<[number, number, string]>): string => JSON.stringify({
   result: { language: "nl" },
@@ -86,4 +86,20 @@ test("writes SubRip cues that never overlap and last at least a second", () => {
     "2\n00:00:09,410 --> 00:00:09,900\nKort.\n",
     "3\n00:00:09,900 --> 01:02:05,004\nLang.\n"
   ].join("\n"));
+});
+
+test("starts sentences with a capital, also across segments", () => {
+  assert.deepEqual(capitalizeSentences(["van activiteit. leren handelen.", "écht waar? ja, dat", "is zo."]), ["van activiteit. Leren handelen.", "Écht waar? Ja, dat", "is zo."]);
+  for (const line of ["dat is bv. de les", "o.a. de docent", "prof. dr. janssens", "punt 3. de rest", "en toen... ging het", "laat. 's avonds", "een telefoon. iPhone dus"]) {
+    assert.deepEqual(capitalizeSentences([line]), [line]);
+  }
+});
+
+test("a term at the start of a segment keeps no capital in the middle of a sentence", () => {
+  const { segments } = cleanSegments([
+    { from: 0, to: 1000, text: "Dan nemen we de" },
+    { from: 1000, to: 2000, text: "Nudge-functie erbij." },
+    { from: 2000, to: 3000, text: "Nudge-functie dus." }
+  ], "nutsfunctie");
+  assert.deepEqual(segments.map((segment) => segment.text), ["Dan nemen we de", "nutsfunctie erbij.", "Nutsfunctie dus."]);
 });

@@ -117,3 +117,9 @@ test("keeps valid course lists and only a chosen list that exists", () => {
   assert.equal(readTermLists({ termLists: [{ name: "AI", terms: "" }], activeTermList: "AI" }).active, "AI");
   assert.equal(sanitizeTermLists(Array.from({ length: 50 }, (_, i) => ({ name: `Vak ${i}`, terms: "" }))).length, 30);
 });
+
+test("keeps a valid language per course", () => {
+  assert.deepEqual(sanitizeTermLists([{ name: "AI", terms: "", language: "en" }, { name: "Ethiek", terms: "", language: "xx" }]), [
+    { name: "AI", terms: "", language: "en" }, { name: "Ethiek", terms: "" }
+  ]);
+});

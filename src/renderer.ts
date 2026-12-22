@@ -13,7 +13,7 @@ type PageId = "converter" | "history" | "settings" | "about";
 type ThemePreference = "system" | "light" | "dark";
 
 /** Same rules as src/core/app-storage.ts (tested there). */
-interface TermList { name: string; terms: string }
+interface TermList { name: string; terms: string; language?: TranscriptLanguage }
 const MAX_TERM_LISTS = 30;
 /** Same as MAX_TERMS_LENGTH in src/core/terms.ts. */
 const MAX_TERMS_LENGTH = 5000;
@@ -29,7 +29,9 @@ function sanitizeTermLists(value: unknown): TermList[] {
     const name = entry.name.replace(/\s+/g, " ").trim().slice(0, MAX_TERM_LIST_NAME);
     if (!name || seen.has(name.toLowerCase())) continue;
     seen.add(name.toLowerCase());
-    lists.push({ name, terms: entry.terms.slice(0, MAX_TERMS_LENGTH) });
+    const list: TermList = { name, terms: entry.terms.slice(0, MAX_TERMS_LENGTH) };
+    if (entry.language === "auto" || (typeof entry.language === "string" && entry.language in LANGUAGE_LABEL)) list.language = entry.language;
+    lists.push(list);
     if (lists.length >= MAX_TERM_LISTS) break;
   }
   return lists;
@@ -48,6 +50,8 @@ function readTermLists(value: { termLists?: unknown; activeTermList?: unknown; t
 /** Term lists per course; "" = no list chosen. */
 let termLists: TermList[] = [];
 let activeTermList = "";
+/** Language used without a course, and for courses that have none of their own yet. */
+let generalLanguage: TranscriptLanguage = "auto";
 const NEW_TERM_LIST = "__new__";
 
 function activeTerms(): TermList | undefined {
@@ -73,6 +77,7 @@ function renderTermLists(): void {
   $("transcript-terms").classList.toggle("hidden", !list);
   $("term-list-delete").classList.toggle("hidden", !list);
   if (list) $<HTMLTextAreaElement>("transcript-terms").value = list.terms;
+  $<HTMLSelectElement>("transcript-language").value = list?.language ?? generalLanguage;
   renderTermCount();
 }
 
@@ -114,7 +119,7 @@ function addTermList(): void {
     toast(`Je kunt maximaal ${MAX_TERM_LISTS} vakken bewaren. Verwijder eerst een vak.`, "error");
     return;
   }
-  termLists.push({ name, terms: "" });
+  termLists.push({ name, terms: "", language: $<HTMLSelectElement>("transcript-language").value as TranscriptLanguage });
   activeTermList = name;
   showNewTermList(false);
   renderTermLists();
@@ -666,7 +671,7 @@ function savePreferences(): void {
   const theme = document.querySelector<HTMLInputElement>('input[name="theme"]:checked')?.value as ThemePreference | undefined;
   const preferences: Preferences = {
     mode: currentMode(),
-    transcriptLanguage: $<HTMLSelectElement>("transcript-language").value as TranscriptLanguage,
+    transcriptLanguage: generalLanguage,
     whisperModel: selectedWhisperModel(),
     termLists,
     activeTermList,
@@ -793,7 +798,7 @@ function loadPreferencesInto(): void {
       applyTheme("system");
       return;
     }
-    setSelect("transcript-language", preferences.transcriptLanguage);
+    generalLanguage = preferences.transcriptLanguage ?? "auto";
     setSelect("whisper-model", preferences.whisperModel);
     termLists = preferences.termLists ?? [];
     activeTermList = preferences.activeTermList ?? "";
@@ -1560,6 +1565,13 @@ $("term-list-name").addEventListener("keydown", (event) => {
   else if (event.key === "Escape") { event.preventDefault(); showNewTermList(false); }
 });
 $("transcript-subtitles").addEventListener("change", () => savePreferences());
+// Registered before the shared handler below, which saves. With a course chosen the language belongs to it.
+$("transcript-language").addEventListener("change", () => {
+  const language = $<HTMLSelectElement>("transcript-language").value as TranscriptLanguage;
+  const list = activeTerms();
+  if (list) list.language = language;
+  else generalLanguage = language;
+});
 for (const id of ["transcript-language", "whisper-model"]) {
   $(id).addEventListener("change", () => {
     savePreferences();
