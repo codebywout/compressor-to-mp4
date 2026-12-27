@@ -1,7 +1,7 @@
 export type EncoderPreference = "auto" | "cpu" | "nvidia" | "intel" | "amd";
 export type SpeedPreset = "ultrafast" | "veryfast" | "faster" | "fast" | "medium" | "slow";
 export type ProcessingMode = "compress" | "convert" | "transcribe";
-export type WhisperModelId = "base" | "small" | "large-v3-turbo";
+export type WhisperModelId = "base" | "small" | "large-v3-turbo" | "large-v3";
 /** Whisper language code, or "auto" to let the model detect it. */
 export type TranscriptLanguage = "auto" | "nl" | "en" | "fr" | "de" | "es";
 

@@ -77,6 +77,14 @@ export const WHISPER_MODELS: Record<WhisperModelId, WhisperModelInfo> = {
     url: `${MODEL_BASE_URL}/ggml-large-v3-turbo-q5_0.bin`,
     sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
     bytes: 574_041_195
+  },
+  "large-v3": {
+    id: "large-v3",
+    label: "Zeer nauwkeurig",
+    file: "ggml-large-v3-q5_0.bin",
+    url: `${MODEL_BASE_URL}/ggml-large-v3-q5_0.bin`,
+    sha256: "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1",
+    bytes: 1_081_140_203
   }
 };
 
@@ -130,7 +138,7 @@ function log(message: string): void {
 }
 
 function noModels(): Record<WhisperModelId, boolean> {
-  return { base: false, small: false, "large-v3-turbo": false };
+  return { base: false, small: false, "large-v3-turbo": false, "large-v3": false };
 }
 
 /** Windows' own bsdtar reads .zip; Git's GNU tar earlier on PATH does not. */

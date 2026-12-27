@@ -217,7 +217,8 @@ let whisperInstalling = false;
 const WHISPER_MODEL_COPY: Record<WhisperModelId, { label: string; megabytes: number }> = {
   base: { label: "Snel", megabytes: 148 },
   small: { label: "Normaal", megabytes: 488 },
-  "large-v3-turbo": { label: "Nauwkeurig", megabytes: 574 }
+  "large-v3-turbo": { label: "Nauwkeurig", megabytes: 574 },
+  "large-v3": { label: "Zeer nauwkeurig", megabytes: 1081 }
 };
 const WHISPER_PROGRAM_MEGABYTES = 9;
 const WHISPER_CUDA_MEGABYTES = 735;
@@ -229,7 +230,7 @@ function isTranscript(result: CompressionResult | null | undefined): boolean {
 
 function selectedWhisperModel(): WhisperModelId {
   const value = $<HTMLSelectElement>("whisper-model").value;
-  return value === "base" || value === "large-v3-turbo" ? value : "small";
+  return value === "base" || value === "large-v3-turbo" || value === "large-v3" ? value : "small";
 }
 
 /** Null when transcription can start with the chosen model, otherwise what is missing. */
@@ -714,7 +715,7 @@ function sanitizePreferences(raw: string | null): Preferences | null {
     if (value.transcriptLanguage === "auto" || (typeof value.transcriptLanguage === "string" && value.transcriptLanguage in LANGUAGE_LABEL)) {
       preferences.transcriptLanguage = value.transcriptLanguage;
     }
-    if (value.whisperModel === "base" || value.whisperModel === "small" || value.whisperModel === "large-v3-turbo") preferences.whisperModel = value.whisperModel;
+    if (value.whisperModel === "base" || value.whisperModel === "small" || value.whisperModel === "large-v3-turbo" || value.whisperModel === "large-v3") preferences.whisperModel = value.whisperModel;
     if (typeof value.transcriptSubtitles === "boolean") preferences.transcriptSubtitles = value.transcriptSubtitles;
     const terms = readTermLists(value);
     preferences.termLists = terms.lists;

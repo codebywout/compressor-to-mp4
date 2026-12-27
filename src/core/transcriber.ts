@@ -42,6 +42,27 @@ export function countWords(text: string): number {
   return text.split(/\s+/).filter(Boolean).length;
 }
 
+/**
+ * Arguments for whisper-cli. Never add -nt (no timestamps): it also changes the decoding. Whisper
+ * then steps through fixed 30 s blocks and drops speech around their edges. Measured on Dutch
+ * reference recordings (FLEURS, 2728 words): 23% word errors with -nt, 6% without.
+ */
+export function whisperArguments(
+  whisper: Pick<WhisperRuntime, "modelPath" | "threads" | "vadModelPath">, wavPath: string, outputBase: string, language: string
+): string[] {
+  return [
+    "-m", whisper.modelPath, "-f", wavPath, "-l", language, "-t", String(whisper.threads),
+    // JSON keeps the times; -ml/-sow cut it into subtitle-sized pieces at word boundaries
+    // (the recognised text itself is the same).
+    "-oj", "-of", outputBase, "-pp", "-ml", String(SEGMENT_CHARS), "-sow",
+    // Do not feed earlier text back as context: that is what turns one repeat into an endless loop.
+    "-mc", "0",
+    // Skip silence (pauses between slides), where Whisper invents and repeats text. 200 ms of
+    // padding (default 30) keeps soft word starts and ends: 23% -> 20% errors in a reverberant room.
+    ...(whisper.vadModelPath ? ["--vad", "-vm", whisper.vadModelPath, "-vp", "200"] : [])
+  ];
+}
+
 export class Transcriber {
   private activeProcess: ManagedProcess | null = null;
   private cancelled = false;
@@ -178,16 +199,7 @@ export class Transcriber {
     cliPath: string, whisper: WhisperRuntime, wavPath: string, outputBase: string, language: string,
     duration: number, startedAt: number, emit: ProgressCallback
   ): Promise<string> {
-    const args = [
-      "-m", whisper.modelPath, "-f", wavPath, "-l", language, "-t", String(whisper.threads),
-      // JSON keeps the times; -ml/-sow cut it into subtitle-sized pieces at word boundaries
-      // (the recognised text itself is the same).
-      "-oj", "-of", outputBase, "-pp", "-nt", "-ml", String(SEGMENT_CHARS), "-sow",
-      // Do not feed earlier text back as context: that is what turns one repeat into an endless loop.
-      "-mc", "0",
-      // Skip silence (pauses between slides), where Whisper invents and repeats text.
-      ...(whisper.vadModelPath ? ["--vad", "-vm", whisper.vadModelPath] : [])
-    ];
+    const args = whisperArguments(whisper, wavPath, outputBase, language);
     // Keep the start (device and language lines) and the end (errors); long runs print a lot in between.
     let head = "";
     let tail = "";

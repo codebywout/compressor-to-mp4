@@ -41,7 +41,7 @@ const PRESETS = new Set(["ultrafast", "veryfast", "faster", "fast", "medium", "s
 const RESOLUTIONS = new Set(["original", "1080p", "720p", "480p"]);
 const FRAMERATES = new Set(["original", "24", "25", "30", "60"]);
 const LANGUAGES = new Set(["auto", "nl", "en", "fr", "de", "es"]);
-const WHISPER_MODELS = new Set(["base", "small", "large-v3-turbo"]);
+const WHISPER_MODELS = new Set(["base", "small", "large-v3-turbo", "large-v3"]);
 
 /** A named list of technical terms, one per course ("Ethiek", "AI"). */
 export interface TermList {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cleanTranscript, collapseRepeats, countWords, explainFailure, parseDetectedLanguage, parseWhisperProgress, usedCudaDevice } from "../src/core/transcriber";
+import { cleanTranscript, collapseRepeats, countWords, explainFailure, parseDetectedLanguage, parseWhisperProgress, usedCudaDevice, whisperArguments } from "../src/core/transcriber";
 
 test("parses the last whisper progress value and clamps it to 0-100", () => {
   assert.equal(parseWhisperProgress("whisper_print_progress_callback: progress =  15%\n"), 15);
@@ -61,4 +61,12 @@ test("collapses loops that run across Whisper's segment lines", () => {
   );
   // Two copies of a line are left alone.
   assert.equal(cleanTranscript(`${line}\n${line}`), `${line}\n${line}`);
+});
+
+test("never runs whisper without timestamps: -nt drops speech", () => {
+  const args = whisperArguments({ modelPath: "m.bin", threads: 4, vadModelPath: "vad.bin" }, "a.wav", "out", "nl");
+  assert.ok(!args.includes("-nt") && !args.includes("--no-timestamps"));
+  assert.equal(args[args.indexOf("-mc") + 1], "0");
+  assert.deepEqual(args.slice(-5), ["--vad", "-vm", "vad.bin", "-vp", "200"]);
+  assert.ok(!whisperArguments({ modelPath: "m.bin", threads: 4, vadModelPath: null }, "a.wav", "out", "nl").includes("-vp"));
 });
