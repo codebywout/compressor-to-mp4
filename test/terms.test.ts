@@ -58,3 +58,20 @@ test("only terms with the same first letter are tried, with the same result", ()
   const text = "De Belman-vergelijking en de Nudge-functie.\n— nutsfuncties, policy iteratie en de beloningsfunctie.";
   assert.equal(applyTerms(text, terms).text, "De Bellman-vergelijking en de nutsfunctie.\n— nutsfuncties, policy iteratie en de beloningsfunctie.");
 });
+
+test("leaves correct words that resemble a term alone (found in a real lecture)", () => {
+  const terms = "excellentie, verantwoordelijkheid, morele handelingsonzekerheid";
+  for (const text of [
+    "een heel goede, excellente universiteit",
+    "heel verschillende verantwoordelijkheden, dus",
+    "Je komt in de verantwoordelijkheidsladder en de verantwoordelijkheidswet",
+    "een verantwoordelijkhedenlijst",
+    "geconfronteerd met morele handelingsonzekerheid.",
+    "die morele handelingsonzekerheid blijft"
+  ]) assert.deepEqual(applyTerms(text, terms), { text, replacements: 0 });
+});
+
+test("does not see a short term in the front of an ordinary word", () => {
+  const text = "Zij ondersteunen de institutionele kant.";
+  assert.deepEqual(applyTerms(text, "ouders, instituut"), { text, replacements: 0 });
+});

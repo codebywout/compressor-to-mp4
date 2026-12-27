@@ -47,12 +47,13 @@ export function cleanSegments(segments: Segment[], terms?: string): { segments: 
     const list = words.get(index);
     return list ? [{ ...segment, text: list.join(" ") }] : [];
   });
-  // applyTerms works line by line, so one line per segment maps back one-to-one.
+  // applyTerms keeps the number of lines, so one line per segment maps back one-to-one. A line can
+  // become empty when its only word joined a term on the line before; that segment is dropped.
   const { text, replacements } = applyTerms(kept.map((segment) => segment.text).join("\n"), terms);
   const lines = text.split("\n");
   if (lines.length !== kept.length) return { segments: kept, termCorrections: 0 };
   const sentences = capitalizeSentences(lines);
-  return { segments: kept.map((segment, index) => ({ ...segment, text: sentences[index] })), termCorrections: replacements };
+  return { segments: kept.map((segment, index) => ({ ...segment, text: sentences[index] })).filter((segment) => segment.text), termCorrections: replacements };
 }
 
 /** Dutch, English, French, German and Spanish abbreviations that do not end a sentence. */

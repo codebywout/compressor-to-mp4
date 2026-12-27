@@ -103,3 +103,20 @@ test("a term at the start of a segment keeps no capital in the middle of a sente
   ], "nutsfunctie");
   assert.deepEqual(segments.map((segment) => segment.text), ["Dan nemen we de", "nutsfunctie erbij.", "Nutsfunctie dus."]);
 });
+
+test("corrects a term that is split over two segments", () => {
+  const { segments, termCorrections } = cleanSegments([
+    { from: 0, to: 1000, text: "We nemen de nut" },
+    { from: 1000, to: 2000, text: "functie en polisy" },
+    { from: 2000, to: 3000, text: "iteration" },
+    { from: 3000, to: 4000, text: "samen. Het nut." },
+    { from: 4000, to: 5000, text: "Functie is iets anders." }
+  ], "nutsfunctie, policy iteration");
+  assert.equal(termCorrections, 2);
+  assert.deepEqual(segments, [
+    { from: 0, to: 1000, text: "We nemen de nutsfunctie" },
+    { from: 1000, to: 2000, text: "en policy iteration" },
+    { from: 3000, to: 4000, text: "samen. Het nut." },
+    { from: 4000, to: 5000, text: "Functie is iets anders." }
+  ]);
+});

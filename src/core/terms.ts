@@ -94,7 +94,17 @@ function closeTo(candidate: string, term: Term): boolean {
   if (distance > allowedDistance(Math.min(candidate.length, term.key.length))) return false;
   // Mis-hearings change the start or middle ("nudgefunctie" / "nutsfunctie"); a different ending
   // usually means a different real word ("deugdethici" / "deugdethiek", "utilitaire").
-  return distance <= 1 || candidate.slice(-4) === term.key.slice(-4);
+  return distance <= 1 ? sameEnding(candidate, term) : candidate.slice(-4) === term.key.slice(-4);
+}
+
+/**
+ * One letter off is still another word when it is in the ending: "excellente" / "excellentie",
+ * "verantwoordelijkhed(en)" / "verantwoordelijkheid". Letters that sound alike count as the same
+ * ("polisy" / "policy", "los" / "loss"). Names have no such look-alikes, so they are not restricted.
+ */
+function sameEnding(candidate: string, term: Term): boolean {
+  const sound = (key: string): string => key.replace(/c(?=[eiy])|z/g, "s").replace(/c|q/g, "k").replace(/y/g, "i").replace(/v/g, "f").replace(/(.)\1/g, "$1").slice(-2);
+  return term.isName || sound(candidate) === sound(term.key);
 }
 
 /** Plural and other short endings that stay glued to the term: nutsfunctie+s, policy+'s. */
@@ -145,14 +155,18 @@ function matchSingleWord(core: string, term: Term, sentenceStart: boolean): stri
   }
   // Glued compounds are riskier ("utilitaire" is not "utility" + "aire"): the second part must be
   // a real word of five or more letters and the first part may be at most one letter off.
-  const compoundDistance = term.key.length >= 11 ? allowedDistance(term.key.length) : 1;
+  // For short ordinary terms it must be exact: "ondersteunen" is not "ouders" + "teunen".
+  const compoundDistance = term.key.length >= 11 ? allowedDistance(term.key.length) : term.isName ? 1 : 0;
+  // Already spelled right in front ("verantwoordelijkheidsladder"): only cut exactly there.
+  const exactHead = key.startsWith(term.key);
   for (let cut = term.key.length - 1; cut <= term.key.length + 1; cut++) {
+    if (exactHead && cut !== term.key.length) continue;
     if (cut < 4 || cut > key.length - 5) continue;
     const head = core.slice(0, cut);
     const tail = core.slice(cut);
     if (!/^\p{L}+$/u.test(tail)) continue;
     const headKey = normalize(head);
-    if (headKey[0] === term.key[0] && editDistance(headKey, term.key) <= compoundDistance) {
+    if (headKey[0] === term.key[0] && editDistance(headKey, term.key) <= compoundDistance && sameEnding(headKey, term)) {
       return term.isName ? `${term.display}-${tail.toLowerCase()}` : `${withCase(term, core, sentenceStart)}${tail}`;
     }
   }
@@ -178,56 +192,63 @@ export function applyTerms(text: string, rawTerms: string[] | string | undefined
     byLetter.set(term.key[0], bucket);
   }
   let replacements = 0;
-  // Lines are pieces of running speech: a new line is only a new sentence if the last one ended.
-  let lineBefore = "";
-  const lines = text.split("\n").map((line) => {
-    const words = line.split(" ");
-    const out: string[] = [];
-    let i = 0;
-    while (i < words.length) {
-      let done = false;
-      // A word without letters of its own ("—") may still start a joined group: then try all.
-      const first = normalize(splitToken(words[i]).core)[0];
-      const candidates = first === undefined ? terms : byLetter.get(first) ?? [];
-      for (const term of candidates) {
-        // A spoken term can come out as more or fewer words: "nut functie", "policyiteration".
-        // One word first: joining with the next word is only for terms Whisper split up.
-        const spans = term.words > 1 ? [term.words, term.words + 1, term.words - 1] : [1, 2];
-        for (const span of spans) {
-          if (span < 1 || i + span > words.length) continue;
-          const group = words.slice(i, i + span).map(splitToken);
-          // Never join across a sentence end.
-          if (group.slice(0, -1).some((token) => /[.!?:;,]/.test(token.trail))) continue;
-          // Extra words are only glued on when each is a real part ("nut functie"), never "de" or "het".
-          if (span > term.words && group.some((token) => normalize(token.core).length < 3)) continue;
-          const core = group.map((token) => token.core).join("");
-          const lead = group[0].lead;
-          const previous = out.length ? out[out.length - 1] : lineBefore;
-          const sentenceStart = previous === "" || /[.!?]["')]*$/.test(previous);
-          const trail = group[group.length - 1].trail;
-          let replacement: string | null = null;
-          if (span === 1) {
-            if (exact.has(normalize(core)) && normalize(core) !== term.key) continue;
-            replacement = matchSingleWord(core, term, sentenceStart);
-          } else if (closeTo(normalize(core), term)) {
-            replacement = withCase(term, group[0].core, sentenceStart);
-          }
-          if (replacement === null) continue;
-          const original = words.slice(i, i + span).join(" ");
-          const updated = `${lead}${replacement}${trail}`;
-          if (updated !== original) replacements++;
-          out.push(updated);
-          i += span;
-          done = true;
-          break;
-        }
-        if (done) break;
-      }
-      if (!done) out.push(words[i++]);
-    }
-    const result = out.join(" ");
-    if (result.trim()) lineBefore = result;
-    return result;
+  // Lines are pieces of running speech, cut anywhere: match over the whole text, so a term split
+  // over two lines ("nut" / "functie") is found too. It then goes to the line it starts on.
+  const lines = text.split("\n").map((): string[] => []);
+  const words: string[] = [];
+  const lineOf: number[] = [];
+  text.split("\n").forEach((line, index) => {
+    for (const word of line.split(" ")) if (word) { words.push(word); lineOf.push(index); }
   });
-  return { text: lines.join("\n"), replacements };
+  const out: string[] = [];
+  let i = 0;
+  while (i < words.length) {
+    let done = false;
+    // A word without letters of its own ("—") may still start a joined group: then try all.
+    const first = normalize(splitToken(words[i]).core)[0];
+    const candidates = first === undefined ? terms : byLetter.get(first) ?? [];
+    for (const term of candidates) {
+      // A spoken term can come out as more or fewer words: "nut functie", "policyiteration".
+      // One word first: joining with the next word is only for terms Whisper split up.
+      const spans = term.words > 1 ? [term.words, term.words + 1, term.words - 1] : [1, 2];
+      for (const span of spans) {
+        if (span < 1 || i + span > words.length) continue;
+        const group = words.slice(i, i + span).map(splitToken);
+        // Never join across a sentence end.
+        if (group.slice(0, -1).some((token) => /[.!?:;,]/.test(token.trail))) continue;
+        // Extra words are only glued on when each is a real part ("nut functie"), never "de" or "het".
+        if (span > term.words && group.some((token) => normalize(token.core).length < 3)) continue;
+        // The term itself is in there with a word too many ("met" + "morele onzekerheid"): keep that word.
+        if (span > term.words && [group.slice(1), group.slice(0, -1)].some((part) => closeTo(normalize(part.map((token) => token.core).join("")), term))) continue;
+        const core = group.map((token) => token.core).join("");
+        const lead = group[0].lead;
+        const previous = out.length ? out[out.length - 1] : "";
+        const sentenceStart = previous === "" || /[.!?]["')]*$/.test(previous);
+        const trail = group[group.length - 1].trail;
+        let replacement: string | null = null;
+        if (span === 1) {
+          if (exact.has(normalize(core)) && normalize(core) !== term.key) continue;
+          replacement = matchSingleWord(core, term, sentenceStart);
+        } else if (closeTo(normalize(core), term)) {
+          replacement = withCase(term, group[0].core, sentenceStart);
+        }
+        if (replacement === null) continue;
+        const original = words.slice(i, i + span).join(" ");
+        const updated = `${lead}${replacement}${trail}`;
+        if (updated !== original) replacements++;
+        out.push(updated);
+        lines[lineOf[i]].push(updated);
+        i += span;
+        done = true;
+        break;
+      }
+      if (done) break;
+    }
+    if (!done) {
+      out.push(words[i]);
+      lines[lineOf[i]].push(words[i]);
+      i++;
+    }
+  }
+  return { text: lines.map((line) => line.join(" ")).join("\n"), replacements };
 }
